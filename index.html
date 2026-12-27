@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Tonight's sky</title>
+<meta name="claude:search" content="An interactive planetarium that shows the night sky for a chosen place and date, with stars, constellations, planets, the Moon and the Milky Way. Drag to look around, pinch to zoom, tap an object to learn about it, or follow a guided tour of what is visible tonight from dusk to dawn. Dark star-atlas look with gold pointers. Also called a sky map, star chart or stargazing guide.">
+<meta name="theme-color" content="#04060c">
+<meta name="mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=Marcellus&display=swap" rel="stylesheet">
+<style>
+:root{
+  /* Star-atlas night. One full-bleed sky; controls dock at the top and bottom edges.
+     Gilt is reserved for pointers and the one primary action. Marcellus capitals name
+     the sky, Atkinson Hyperlegible carries everything that has to be read. Single theme by choice. */
+  --ink:#04060c; --panel:#0c1220; --panel-2:#151d32; --line:#2b3654; --text:#eef1f8; --muted:#a9b2c8; --gold:#f0c46a; --gold-ink:#1b1404;
+  --display:"Marcellus","Palatino Linotype",Palatino,Georgia,serif;
+  --body:"Atkinson Hyperlegible","Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  --pad:max(14px,env(safe-area-inset-left)); color-scheme:dark;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;overflow:hidden;background:var(--ink);color:var(--text);font:400 17px/1.5 var(--body);-webkit-tap-highlight-color:transparent}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+#sky{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+#sky.dragging{cursor:grabbing}
+#red{position:fixed;inset:0;background:#ff1a00;mix-blend-mode:multiply;pointer-events:none;z-index:50}
+</style>
+<canvas id="sky" tabindex="0" aria-label="Map of the sky. Drag to look around, pinch or scroll to zoom, tap a star or planet for details."></canvas>
+<div id="red" hidden></div>
+
+<style>
+.bar{position:fixed;top:0;left:0;right:0;z-index:5;display:flex;justify-content:space-between;align-items:flex-start;gap:12px;
+  padding:max(12px,env(safe-area-inset-top)) max(14px,env(safe-area-inset-right)) 28px var(--pad);
+  background:linear-gradient(#04060cd9,#04060c00);pointer-events:none}
+.bar>*{pointer-events:auto}
+.bar h1{font:400 26px/1.1 var(--display);letter-spacing:.02em;margin:0 0 8px;text-wrap:balance}
+.meta{display:flex;flex-wrap:wrap;gap:8px}
+.chip{display:inline-flex;align-items:center;gap:6px;min-height:40px;padding:6px 14px;border-radius:20px;border:1px solid var(--line);background:#0c1220cc;font-weight:700;font-size:15px}
+.chip svg{width:16px;height:16px;flex:none}
+.datenav{display:inline-flex;align-items:center;border:1px solid var(--line);border-radius:20px;background:#0c1220cc;font-weight:700;font-size:15px}
+.datenav button{width:40px;height:40px;border:0;background:none;font-size:20px;line-height:1;border-radius:20px}
+.datenav span{min-width:92px;text-align:center;font-variant-numeric:tabular-nums}
+.tools{display:flex;flex-direction:column;gap:8px}
+.icon-btn{width:46px;height:46px;flex:none;display:grid;place-items:center;border-radius:50%;border:1px solid var(--line);background:#0c1220cc}
+.icon-btn svg{width:22px;height:22px}
+.icon-btn[aria-pressed="true"]{background:var(--gold);color:var(--gold-ink);border-color:var(--gold)}
+</style>
+<header class="bar">
+  <div>
+    <h1 id="heading">Tonight's sky</h1>
+    <div class="meta">
+      <button class="chip" id="locBtn" aria-haspopup="dialog">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 21s7-6.2 7-11.5A7 7 0 0 0 5 9.500C5 14.800 12 21 12 21z"/><circle cx="12" cy="9.500" r="2.500"/></svg>
+        <span id="locName">Jerusalem</span>
+      </button>
+      <div class="datenav">
+        <button id="prevDay" aria-label="Previous night">&#8249;</button>
+        <span id="dateLabel"></span>
+        <button id="nextDay" aria-label="Next night">&#8250;</button>
+      </div>
+    </div>
+  </div>
+  <div class="tools">
+    <button class="icon-btn" id="layersBtn" aria-label="Display options" aria-haspopup="dialog">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 3 8l9 5 9-5-9-5z"/><path d="m3 13 9 5 9-5"/></svg>
+    </button>
+    <button class="icon-btn" id="compassBtn" aria-label="Point your phone at the sky" aria-pressed="false" hidden>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m15.500 8.500-2 5-5 2 2-5 5-2z"/></svg>
+    </button>
+  </div>
+</header>
+
+<style>
+.dock{position:fixed;left:0;right:0;bottom:0;z-index:5;display:flex;flex-direction:column;gap:12px;align-items:stretch;
+  padding:36px max(14px,env(safe-area-inset-right)) max(14px,env(safe-area-inset-bottom)) var(--pad);
+  background:linear-gradient(#04060c00,#04060ce6 38%);pointer-events:none}
+.dock>*{pointer-events:auto;width:100%;max-width:640px;margin:0 auto}
+.btn{min-height:52px;padding:10px 20px;border-radius:14px;border:1px solid var(--line);background:var(--panel-2);font-weight:700;font-size:17px}
+.btn.gold{background:var(--gold);border-color:var(--gold);color:var(--gold-ink)}
+.btn.gold small{display:block;font-weight:400;font-size:14px;opacity:.8}
+.btn:disabled{opacity:.4;cursor:default}
+.timebar{display:grid;grid-template-columns:auto auto 1fr auto;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--line);border-radius:16px;background:#0c1220e6}
+.clock{display:flex;flex-direction:column;min-width:74px}
+.clock output{font:400 26px/1 var(--display);font-variant-numeric:tabular-nums;letter-spacing:.02em}
+.clock span{font-size:13px;color:var(--muted);white-space:nowrap}
+#time{-webkit-appearance:none;appearance:none;width:100%;height:40px;margin:0;background:none;min-width:0}
+#time::-webkit-slider-runnable-track{height:12px;border-radius:6px;background:var(--track,#1b2440);border:1px solid var(--line)}
+#time::-moz-range-track{height:12px;border-radius:6px;background:var(--track,#1b2440);border:1px solid var(--line)}
+#time::-webkit-slider-thumb{-webkit-appearance:none;width:28px;height:28px;margin-top:-9px;border-radius:50%;background:var(--gold);border:3px solid var(--ink);box-shadow:0 0 0 1px var(--gold)}
+#time::-moz-range-thumb{width:24px;height:24px;border-radius:50%;background:var(--gold);border:3px solid var(--ink);box-shadow:0 0 0 1px var(--gold)}
+.timebar .chip[aria-pressed="true"]{background:var(--gold);color:var(--gold-ink);border-color:var(--gold)}
+</style>
+<section class="dock" id="dock" aria-label="Tour and time controls">
+  <button class="btn gold" id="tourBtn"><span id="tourLabel">Start tonight's tour</span><small id="tourMeta"></small></button>
+  <div class="timebar">
+    <button class="icon-btn" id="playBtn" aria-label="Play through the night" aria-pressed="false">
+      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path id="playIcon" d="M8 5v14l11-7z"/></svg>
+    </button>
+    <div class="clock"><output id="clock" for="time">--:--</output><span id="phase"></span></div>
+    <input id="time" type="range" min="0" max="100" step="1" value="0" aria-label="Time of night">
+    <button class="chip" id="nowBtn" aria-pressed="false">Now</button>
+  </div>
+</section>
+
+<style>
+.sheet{position:fixed;z-index:6;left:0;right:0;bottom:0;max-height:52%;display:flex;flex-direction:column;gap:10px;
+  padding:14px max(16px,env(safe-area-inset-right)) max(14px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left));
+  background:var(--panel);border-top:1px solid var(--line);border-radius:20px 20px 0 0;box-shadow:0 -12px 40px #000a}
+.sheet-head{display:flex;align-items:center;gap:10px;font-size:14px;color:var(--muted)}
+.sheet-head .step{font-weight:700;color:var(--gold);letter-spacing:.04em;text-transform:uppercase;font-size:13px}
+.sheet-head .grow{flex:1}
+.sheet-head .icon-btn{width:40px;height:40px;background:var(--panel-2)}
+.sheet-body{overflow-y:auto;min-height:0;display:flex;flex-direction:column;gap:8px}
+.sheet h2{font:400 26px/1.15 var(--display);margin:0;text-wrap:balance}
+.where{margin:0;color:var(--gold);font-weight:700;font-size:15px}
+.say{margin:0;max-width:62ch}
+.facts{display:grid;grid-template-columns:auto 1fr;gap:2px 16px;margin:2px 0;font-size:15px}
+.facts dt{color:var(--muted)}
+.facts dd{margin:0;font-variant-numeric:tabular-nums}
+.progress{display:flex;gap:3px}
+.progress i{flex:1;height:4px;border-radius:2px;background:var(--line)}
+.progress i.done{background:var(--gold)}
+.progress i.gap{flex:0 0 6px;background:none}
+.sheet-actions{display:grid;grid-template-columns:1fr 2fr;gap:10px}
+@media (min-width:760px){
+  .sheet{left:20px;right:auto;bottom:20px;width:420px;max-height:70%;border:1px solid var(--line);border-radius:20px}
+  .bar h1{font-size:32px}
+}
+</style>
+<section class="sheet" id="sheet" hidden aria-live="polite">
+  <div class="sheet-head">
+    <span class="step" id="sheetStep"></span><span id="sheetWhen"></span><span class="grow"></span>
+    <button class="icon-btn" id="speakBtn" aria-label="Read the tour aloud" aria-pressed="false" hidden>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M4 9.500v5h3.500l4.500 4v-13l-4.500 4H4z"/><path d="M16 9a4.500 4.500 0 0 1 0 6M18.500 6.500a8 8 0 0 1 0 11"/></svg>
+    </button>
+    <button class="icon-btn" id="sheetClose" aria-label="Close">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.200" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+    </button>
+  </div>
+  <div class="sheet-body" id="sheetBody">
+    <h2 id="sheetTitle"></h2>
+    <p class="where" id="sheetWhere"></p>
+    <dl class="facts" id="sheetFacts" hidden></dl>
+    <p class="say" id="sheetText"></p>
+  </div>
+  <div class="progress" id="progress" aria-hidden="true"></div>
+  <div class="sheet-actions" id="sheetActions">
+    <button class="btn" id="backBtn">Back</button>
+    <button class="btn gold" id="nextBtn">Next</button>
+  </div>
+</section>
+
+<style>
+.modal{position:fixed;inset:0;z-index:20;display:grid;place-items:end center;background:#02030899}
+.modal .card{width:min(100%,520px);max-height:86%;overflow-y:auto;display:flex;flex-direction:column;gap:14px;
+  padding:18px max(16px,env(safe-area-inset-right)) max(18px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left));
+  background:var(--panel);border:1px solid var(--line);border-radius:20px 20px 0 0}
+.modal h2{font:400 24px/1.2 var(--display);margin:0}
+.modal .row{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.places{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px}
+.places button{min-height:46px;padding:8px 10px;border-radius:12px;border:1px solid var(--line);background:var(--panel-2);text-align:left;font-size:16px}
+.places button[aria-pressed="true"]{border-color:var(--gold);color:var(--gold);font-weight:700}
+.group{font-size:13px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:4px 0 -6px}
+.coords{display:grid;grid-template-columns:1fr 1fr auto;gap:8px;align-items:end}
+.coords label{display:flex;flex-direction:column;gap:4px;font-size:14px;color:var(--muted)}
+.coords input{min-height:46px;width:100%;padding:8px 10px;border-radius:12px;border:1px solid var(--line);background:var(--ink);font-size:17px}
+.note{margin:0;font-size:14px;color:var(--muted)}
+.toggle{display:flex;justify-content:space-between;align-items:center;gap:16px;min-height:48px;padding:4px 0;border-bottom:1px solid var(--line)}
+.toggle:last-of-type{border-bottom:0}
+.toggle input{appearance:none;-webkit-appearance:none;width:52px;height:30px;flex:none;border-radius:15px;background:var(--line);position:relative;cursor:pointer;margin:0}
+.toggle input::after{content:"";position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:var(--text);transition:transform .15s}
+.toggle input:checked{background:var(--gold)}
+.toggle input:checked::after{transform:translateX(22px);background:var(--gold-ink)}
+.toggle small{display:block;color:var(--muted);font-size:14px}
+@media (min-width:760px){.modal{place-items:center}.modal .card{border-radius:20px}}
+</style>
+<div class="modal" id="locModal" hidden role="dialog" aria-modal="true" aria-labelledby="locTitle">
+  <div class="card">
+    <div class="row"><h2 id="locTitle">Where are you watching from?</h2>
+      <button class="icon-btn" data-close aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.200" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+    <button class="btn" id="geoBtn" hidden>Use my current location</button>
+    <p class="note" id="geoNote" hidden></p>
+    <div id="placeList"></div>
+    <p class="group">Other coordinates</p>
+    <form class="coords" id="coordForm">
+      <label>Latitude<input id="latIn" type="number" step="any" min="-90" max="90" inputmode="decimal" placeholder="31.78" required></label>
+      <label>Longitude<input id="lonIn" type="number" step="any" min="-180" max="180" inputmode="decimal" placeholder="35.23" required></label>
+      <button class="btn" type="submit">Use</button>
+    </form>
+    <p class="note">North and east are positive. Times for a listed city are in that city's local time; for other coordinates they are in this device's time zone.</p>
+  </div>
+</div>
+
+<div class="modal" id="layersModal" hidden role="dialog" aria-modal="true" aria-labelledby="layersTitle">
+  <div class="card">
+    <div class="row"><h2 id="layersTitle">Display</h2>
+      <button class="icon-btn" data-close aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.200" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+    <div>
+      <label class="toggle"><span>Constellation lines</span><input type="checkbox" id="optLines" checked></label>
+      <label class="toggle"><span>Names</span><input type="checkbox" id="optNames" checked></label>
+      <label class="toggle"><span>Milky Way</span><input type="checkbox" id="optMw" checked></label>
+      <label class="toggle"><span>Red night mode<small>Keeps your eyes adapted to the dark when you are outside</small></span><input type="checkbox" id="optRed"></label>
+    </div>
+    <p class="note">Star and constellation data: d3-celestial by Olaf Frohn (BSD licence), from the Hipparcos catalogue. Positions of the Sun, Moon and planets are calculated on this device.</p>
+  </div>
+</div>
+
+<script src="sky-data.js"></script>
+<script src="astro.js"></script>
+<script src="catalog.js"></script>
+<script src="tour.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

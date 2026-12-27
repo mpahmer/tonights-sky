@@ -9,6 +9,11 @@
   const ease = t => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
   const Q = new URLSearchParams(location.search);            // ?at=2026-12-27T20:00:00Z pins "now" (for testing)
   const nowMs = () => Q.get('at') ? Date.parse(Q.get('at')) : Date.now();
+  /* ?embed=1: shown inside another app (the Zmanim luach), which supplies the place: first in the address
+     after #place=, then by message whenever its own place changes. The place button is hidden. */
+  const EMBED = Q.get('embed') === '1';
+  function cleanPlace(p) { return p && isFinite(p.lat) && isFinite(p.lon) && Math.abs(p.lat) <= 90 ? { name: String(p.name || 'My place').slice(0, 80), lat: +p.lat, lon: +p.lon, tz: typeof p.tz === 'string' ? p.tz : null, h12: typeof p.h12 === 'boolean' ? p.h12 : undefined } : null; }
+  function placeFromHash() { try { const m = /[#&]place=([^&]+)/.exec(location.hash); return m ? cleanPlace(JSON.parse(decodeURIComponent(m[1]))) : null; } catch (e) { return null; } }
   const reduceMotion = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   const PLACES = [
@@ -27,16 +32,17 @@
   const state = {
     loc: { name: 'Jerusalem', lat: 31.778, lon: 35.235, tz: 'Asia/Jerusalem' },
     day: null, night: null, plan: null, t: 0, live: false, playing: false, mode: 'night', anchor: null,
-    cam: { az: 180, alt: 38, fov: 110 },
+    cam: { az: 180, alt: 38, fov: 110, roll: 0 },
     layers: { lines: true, names: true, mw: true, red: false },
-    tour: false, stop: -1, sel: null, compass: false, speak: false
+    tour: false, stop: -1, sel: null, compass: false, speak: false, h12: false
   };
 
   /* ---------- time in the chosen place ---------- */
   let fHM, fParts, fDay, fDayY, fShort;
   function setTz() {
     const mk = tz => {
-      fHM = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: tz });
+      fHM = state.h12 ? new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: tz })
+        : new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: tz });
       fParts = new Intl.DateTimeFormat('en-US', { hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric', timeZone: tz });
       fDay = new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: tz });
       fDayY = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: tz });
@@ -61,7 +67,7 @@
   let W = 0, H = 0, DPR = 1, S = 1, cx = 0, cy = 0, sz = 1, insetB = 0, insetL = 0, insetBT = 0, insetLT = 0;
   const V = new Float64Array(9);
   let px = 0, py = 0, pk = 0, cur = null, scheduled = false, anim = null, lastTick = 0, glide = null, chaseT = null;
-  let picks = [], labels = [], boxes = [];
+  let picks = [], labels = [], boxes = [], hits = [];
 
   function resize() {
     DPR = Math.min(window.devicePixelRatio || 1, 2);
@@ -138,7 +144,8 @@
   A.PLANETS.forEach(p => { const m = /#(..)(..)(..)/.exec(p.color); planetGlow[p.key] = sprite([parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)]); });
   const extinction = up => { const X = 1 / (up + 0.025 * Math.exp(-11 * up)); return Math.min(8, 0.2 * (X - 1)); };
   const hill = az => 0.25 + 0.5 * Math.pow(Math.sin((az * 2 + 20) * RAD), 2) + 0.3 * (Math.sin(az * 5 * RAD) + 1) / 2 + 0.15 * (Math.sin((az * 13 + 50) * RAD) + 1) / 2;
-  const F_BODY = '"Atkinson Hyperlegible","Segoe UI",Roboto,sans-serif', F_DISP = 'Marcellus,"Palatino Linotype",Georgia,serif';
+  const cssVars = getComputedStyle(document.documentElement);          // the canvas uses the page's own two typefaces
+  const F_BODY = cssVars.getPropertyValue('--body').trim() || 'sans-serif', F_DISP = cssVars.getPropertyValue('--display').trim() || 'serif';
 
   /* ---------- drawing ---------- */
   function draw() {
@@ -151,9 +158,12 @@
     if (Math.abs(insetL - insetLT) < 0.5) insetL = insetLT; else request();
     setView();
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-    picks = []; labels = []; boxes = [];
+    picks = []; labels = []; boxes = []; hits = [];
+    const roll = state.compass ? state.cam.roll : 0, far = Math.hypot(Math.max(cx, W - cx), Math.max(cy, H - cy));
+    const X0 = roll ? cx - far : 0, X1 = roll ? cx + far : W, Y0 = roll ? cy - far : 0, Y1 = roll ? cy + far : H;   // what may be on screen once turned
+    if (roll) { ctx.translate(cx, cy); ctx.rotate(roll); ctx.translate(-cx, -cy); }
     const stop = state.tour ? plan().stops[state.stop] : null;
-    const forced = new Set(stop ? stop.labels : []), hiCons = new Set(stop ? stop.cons : []);
+    const forced = new Set(stop ? stop.labels : []), hiCons = new Set(stop ? stop.cons : state.sel && state.sel.con ? [state.sel.con] : []);
 
     const sunAlt = b.sun.alt, moonUp = b.moon.alt > 0 ? clamp(b.moon.alt / 15, 0, 1) * b.moon.lit : 0;
     const dark = clamp((-sunAlt - 5) / 9, 0, 1);                       // 0 in daylight .. 1 at night
@@ -161,18 +171,18 @@
     const hc = capCircle(90), ic = capCircle(52);
     const sky = ctx.createRadialGradient(cx, hc.y, hc.r, cx, ic.y, ic.r);
     sky.addColorStop(0, rgb(mix(hor, [70, 86, 130], moonUp * dark * 0.25))); sky.addColorStop(0.3, rgb(mix(hor, zen, 0.6))); sky.addColorStop(1, rgb(mix(zen, [20, 28, 52], moonUp * dark * 0.5)));
-    ctx.fillStyle = sky; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = sky; ctx.fillRect(X0, Y0, X1 - X0, Y1 - Y0);
     if (sunAlt > -16 && sunAlt < 14 && projH(b.sun.h[0], b.sun.h[1], b.sun.h[2])) {     // twilight glow around the Sun
       const a = sunAlt < 0 ? clamp((sunAlt + 16) / 13, 0, 1) * 0.62 : 0.62 * clamp(1 - sunAlt / 14, 0, 1);
       const R = pk * 0.95, g = ctx.createRadialGradient(px, py, 0, px, py, R);
       g.addColorStop(0, `rgba(255,170,90,${a})`); g.addColorStop(0.4, `rgba(240,120,90,${a * 0.4})`); g.addColorStop(1, 'rgba(200,100,120,0)');
-      ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = g; ctx.fillRect(X0, Y0, X1 - X0, Y1 - Y0);
     }
 
     // limiting magnitude: fainter stars appear as you zoom in, fewer in twilight and moonlight
     const tw = clamp((sunAlt + 18) / 18, 0, 1);
     const lim = 5.6 + clamp((100 - state.cam.fov) / 80, 0, 1) * 0.7 - 9 * Math.pow(tw, 1.5) - (sunAlt > 0 ? 3 : 0) - 0.9 * moonUp;
-    const corner = Math.hypot(Math.max(cx, W - cx), Math.max(cy, H - cy));
+    const corner = far;
     const zmin = Math.cos(Math.min(2 * Math.atan(corner / S) + 0.08, 2.75));
     const m = A.mulM(Array.from(V), f.star), U0 = f.star[6], U1 = f.star[7], U2 = f.star[8];
 
@@ -185,7 +195,7 @@
         const up = U0 * x + U1 * y + U2 * z; if (up < -0.06) continue;
         const vz = m[6] * x + m[7] * y + m[8] * z; if (vz < zmin - 0.1) continue;
         const k = S / (1 + vz), R = 0.105 * k, sx = cx + (m[0] * x + m[1] * y + m[2] * z) * k, sy = cy - (m[3] * x + m[4] * y + m[5] * z) * k;
-        if (sx < -R || sx > W + R || sy < -R || sy > H + R) continue;
+        if (sx < X0 - R || sx > X1 + R || sy < Y0 - R || sy > Y1 + R) continue;
         ctx.globalAlpha = C.MW[i * 4 + 3] * k0 * clamp(up * 6 + 0.3, 0.3, 1);
         ctx.drawImage(mwSprite, sx - R, sy - R, 2 * R, 2 * R);
       }
@@ -224,8 +234,8 @@
       const x = C.X[i], y = C.Y[i], z = C.Z[i];
       const up = U0 * x + U1 * y + U2 * z; if (up < 0.004) continue;
       const vz = m[6] * x + m[7] * y + m[8] * z; if (vz < zmin) continue;
-      const k = S / (1 + vz), sx = cx + (m[0] * x + m[1] * y + m[2] * z) * k; if (sx < -12 || sx > W + 12) continue;
-      const sy = cy - (m[3] * x + m[4] * y + m[5] * z) * k; if (sy < -12 || sy > H + 12) continue;
+      const k = S / (1 + vz), sx = cx + (m[0] * x + m[1] * y + m[2] * z) * k; if (sx < X0 - 12 || sx > X1 + 12) continue;
+      const sy = cy - (m[3] * x + m[4] * y + m[5] * z) * k; if (sy < Y0 - 12 || sy > Y1 + 12) continue;
       const d = lim - mag - extinction(up); if (d <= 0) continue;
       const r = 0.55 + 0.74 * Math.pow(d, 0.92) * sz, bk = bucket[i];
       ctx.globalAlpha = Math.min(1, 0.4 + d * 0.6); ctx.fillStyle = starCol[bk];
@@ -233,9 +243,10 @@
       else { ctx.beginPath(); ctx.arc(sx, sy, r, 0, 6.2832); ctx.fill(); }
       if (d > 2.4) { const g = r * 4.8; ctx.globalAlpha = 0.55; ctx.drawImage(starGlow[bk], sx - g, sy - g, 2 * g, 2 * g); }
       const nm = C.names[i];
-      if (nm || C.bayer[i]) picks.push({ x: sx, y: sy, r: r + 4, kind: 'star', i });
+      const pick = nm || C.bayer[i] ? { x: sx, y: sy, r: r + 4, kind: 'star', i } : null;
+      if (pick) picks.push(pick);
       if (nm && (forced.has(nm) || (state.layers.names && mag <= nameLim)))
-        labels.push({ text: nm, x: sx + r + 5, y: sy, font: `400 13px ${F_BODY}`, color: forced.has(nm) ? '#f0c46a' : `rgba(214,224,246,${0.55 + 0.4 * clamp(d / 5, 0, 1)})`, pri: forced.has(nm) ? 0 : 2 + mag / 10, force: forced.has(nm) });
+        labels.push({ pick, text: nm, x: sx + r + 5, y: sy, font: `400 13px ${F_BODY}`, color: forced.has(nm) ? '#f0c46a' : `rgba(214,224,246,${0.55 + 0.4 * clamp(d / 5, 0, 1)})`, pri: forced.has(nm) ? 0 : 2 + mag / 10, force: forced.has(nm) });
     }
     ctx.globalAlpha = 1;
 
@@ -252,8 +263,8 @@
       if (o.type === 'cluster') ctx.setLineDash([3, 3]);
       ctx.stroke(); ctx.setLineDash([]);
       if (o.type === 'globular') { ctx.beginPath(); ctx.moveTo(px - r, py); ctx.lineTo(px + r, py); ctx.moveTo(px, py - r); ctx.lineTo(px, py + r); ctx.stroke(); }
-      picks.push({ x: px, y: py, r: r + 4, kind: 'dso', o });
-      if (state.layers.names && (state.cam.fov < 70 || o.mag < 3.6 || isT)) labels.push({ text: o.name, x: px + r + 5, y: py, font: `italic 400 13px ${F_BODY}`, color: 'rgba(170,196,255,.85)', pri: isT ? 0 : 4 });
+      const pick = { x: px, y: py, r: r + 4, kind: 'dso', o }; picks.push(pick);
+      if (state.layers.names && (state.cam.fov < 70 || o.mag < 3.6 || isT)) labels.push({ pick, text: o.name, x: px + r + 5, y: py, font: `italic 400 13px ${F_BODY}`, color: 'rgba(170,196,255,.85)', pri: isT ? 0 : 4 });
     }
 
     // planets
@@ -265,8 +276,8 @@
       ctx.globalAlpha = 0.6; ctx.drawImage(planetGlow[p.key], px - g, py - g, 2 * g, 2 * g); ctx.globalAlpha = 1;
       ctx.fillStyle = p.color; ctx.beginPath(); ctx.arc(px, py, r, 0, 6.2832); ctx.fill();
       if (p.key === 'saturn' && r > 2.4) { ctx.strokeStyle = 'rgba(243,223,166,.8)'; ctx.lineWidth = 1.1; ctx.beginPath(); ctx.ellipse(px, py, r * 2.1, r * 0.55, -0.4, 0, 6.2832); ctx.stroke(); }
-      picks.push({ x: px, y: py, r: r + 8, kind: 'planet', key: p.key });
-      labels.push({ text: p.name, x: px + r + 7, y: py, font: `700 14px ${F_BODY}`, color: '#ffffff', pri: 1, force: true });
+      const pick = { x: px, y: py, r: r + 8, kind: 'planet', key: p.key }; picks.push(pick);
+      labels.push({ pick, text: p.name, x: px + r + 7, y: py, font: `700 14px ${F_BODY}`, color: '#ffffff', pri: 1, force: true });
     }
 
     // Moon and Sun
@@ -290,15 +301,15 @@
         }
       }
       ctx.restore();
-      picks.push({ x: mx, y: my, r: R + 8, kind: 'moon' });
-      labels.push({ text: 'Moon', x: mx + R + 7, y: my, font: `700 14px ${F_BODY}`, color: '#ffffff', pri: 1, force: true });
+      const pick = { x: mx, y: my, r: R + 8, kind: 'moon' }; picks.push(pick);
+      labels.push({ pick, text: 'Moon', x: mx + R + 7, y: my, font: `700 14px ${F_BODY}`, color: '#ffffff', pri: 1, force: true });
     }
     if (b.sun.h[2] > -0.02 && projH(b.sun.h[0], b.sun.h[1], b.sun.h[2])) {
       const R = Math.max(11 * sz, 0.266 * RAD * pk), g = ctx.createRadialGradient(px, py, R * 0.5, px, py, R * 7);
       g.addColorStop(0, 'rgba(255,250,225,1)'); g.addColorStop(0.14, 'rgba(255,238,180,.9)'); g.addColorStop(0.2, 'rgba(255,220,150,.35)'); g.addColorStop(1, 'rgba(255,220,150,0)');
       ctx.fillStyle = g; ctx.beginPath(); ctx.arc(px, py, R * 7, 0, 6.2832); ctx.fill();
-      picks.push({ x: px, y: py, r: R + 8, kind: 'sun' });
-      labels.push({ text: 'Sun', x: px + R + 8, y: py, font: `700 14px ${F_BODY}`, color: '#ffffff', pri: 1, force: true });
+      const pick = { x: px, y: py, r: R + 8, kind: 'sun' }; picks.push(pick);
+      labels.push({ pick, text: 'Sun', x: px + R + 8, y: py, font: `700 14px ${F_BODY}`, color: '#ffffff', pri: 1, force: true });
     }
 
     // constellation names in spaced capitals
@@ -307,12 +318,12 @@
       for (const c of C.cons) {
         const hi = hiCons.has(c.id);
         if ((c.rank > maxRank && !hi) || !projJ(c.at)) continue;
-        labels.push({ text: c.name.toUpperCase(), x: px, y: py, font: `400 ${hi ? 13 : 11.5}px ${F_DISP}`, color: hi ? 'rgba(240,196,106,.95)' : 'rgba(150,176,236,.62)', pri: hi ? 0.5 : 5 + c.rank, center: true, spacing: '0.2em' });
+        labels.push({ pick: { x: px, y: py, r: 0, kind: 'con', c }, text: c.name.toUpperCase(), x: px, y: py, font: `400 ${hi ? 13 : 11.5}px ${F_DISP}`, color: hi ? 'rgba(240,196,106,.95)' : 'rgba(150,176,236,.62)', pri: hi ? 0.5 : 5 + c.rank, center: true, spacing: '0.2em' });
       }
     }
 
     // ground with a low line of hills, then compass points
-    ctx.beginPath(); ctx.rect(-4, -4, W + 8, H + 8);
+    ctx.beginPath(); ctx.rect(X0 - 4, Y0 - 4, X1 - X0 + 8, Y1 - Y0 + 8);
     for (let az = 0; az < 360; az += 2) { const h = dirH(az, hill(az)); projH(h[0], h[1], h[2], true); if (az) ctx.lineTo(px, py); else ctx.moveTo(px, py); }
     ctx.closePath();
     ctx.fillStyle = rgb(ramp([[-12, [5, 7, 11]], [-2, [14, 18, 24]], [10, [34, 44, 40]]], sunAlt)[0]); ctx.fill('evenodd');
@@ -322,7 +333,7 @@
       const h = dirH(i * 45, 0); if (!projH(h[0], h[1], h[2])) return;
       const x = px, y = py, main = i % 2 === 0; const d = dirH(i * 45, -4); projH(d[0], d[1], d[2], true);
       const L = Math.hypot(px - x, py - y) || 1, off = main ? 22 : 18, tx = x + (px - x) / L * off, ty = y + (py - y) / L * off;
-      if (tx < 10 || tx > W - 10 || ty > H - 6) return;
+      if (tx < X0 + 10 || tx > X1 - 10 || ty > Y1 - 6) return;
       setSpacing('0px'); ctx.font = main ? `400 18px ${F_DISP}` : `400 12px ${F_DISP}`;
       ctx.fillStyle = main ? '#f0c46a' : 'rgba(169,178,200,.8)'; ctx.fillText(t, tx, ty);
       boxes.push([tx - 14, ty - 11, 28, 22]);
@@ -332,12 +343,19 @@
     labels.sort((a, c) => a.pri - c.pri);
     for (const l of labels) {
       ctx.font = l.font; setSpacing(l.spacing || '0px');
-      const w = ctx.measureText(l.text).width, x = l.center ? l.x - w / 2 : l.x, y = l.y;
-      if (x + w > W - 2 && !l.force) continue;
+      const w = ctx.measureText(l.text).width, x = l.center ? l.x - w / 2 : l.x; let y = l.y;
+      if (x > X1 || x + w < X0 || y < Y0 - 12 || y > Y1 + 12) continue;          // nowhere near the screen
+      if (x + w > X1 - 2 && !l.force) continue;
       let hit = false;
-      if (!l.force) for (const bx of boxes) if (x < bx[0] + bx[2] && x + w > bx[0] && y - 8 < bx[1] + bx[3] && y + 8 > bx[1]) { hit = true; break; }
+      // a constellation's name may slide a little down or up to find room, so it stays there to be tapped
+      for (const dy of l.center ? [0, 20, -20, 40] : [0]) {
+        hit = false; y = l.y + dy;
+        if (!l.force) for (const bx of boxes) if (x < bx[0] + bx[2] && x + w > bx[0] && y - 8 < bx[1] + bx[3] && y + 8 > bx[1]) { hit = true; break; }
+        if (!hit) break;
+      }
       if (hit) continue;
       boxes.push([x - 4, y - 9, w + 8, 18]);
+      if (l.pick) hits.push([x - 8, y - 15, w + 16, 30, l.pick]);
       ctx.textAlign = 'left'; ctx.lineWidth = 3; ctx.lineJoin = 'round'; ctx.strokeStyle = 'rgba(4,6,12,.7)'; ctx.strokeText(l.text, x, y);
       ctx.fillStyle = l.color; ctx.fillText(l.text, x, y);
     }
@@ -354,19 +372,28 @@
         if (stop) for (let q = 0; q < 4; q++) { const a = q * Math.PI / 2; ctx.beginPath(); ctx.moveTo(px + Math.cos(a) * (r + 3), py + Math.sin(a) * (r + 3)); ctx.lineTo(px + Math.cos(a) * (r + 11), py + Math.sin(a) * (r + 11)); ctx.stroke(); }
       }
     }
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    const cr = Math.cos(roll), sr = Math.sin(roll);
     if (aim && (state.compass || !anim)) { // arrow at the screen edge when the target is out of view
       const h = refH(aim);
       if (h) {
         const vx = V[0] * h[0] + V[1] * h[1] + V[2] * h[2], vy = V[3] * h[0] + V[4] * h[1] + V[5] * h[2];
-        const on = projH(h[0], h[1], h[2]) && px > 24 && px < W - 24 && py > 70 && py < H - insetB - 16;
+        let on = projH(h[0], h[1], h[2]);
+        if (on) { const tx = cx + (px - cx) * cr - (py - cy) * sr, ty = cy + (px - cx) * sr + (py - cy) * cr; on = tx > 24 && tx < W - 24 && ty > 70 && ty < H - insetB - 16; }
         if (!on) {
-          const ang = Math.atan2(-vy, vx), top = 96, bot = H - insetB - 34, mx = (insetL + W) / 2, my = (top + bot) / 2;
+          const ang = Math.atan2(-vy, vx) + roll, top = 96, bot = H - insetB - 34, mx = (insetL + W) / 2, my = (top + bot) / 2;
           const sc = Math.min((W - 30 - mx) / Math.abs(Math.cos(ang) || 1e-6), (bot - my) / Math.abs(Math.sin(ang) || 1e-6));
           const ax = mx + Math.cos(ang) * sc, ay = my + Math.sin(ang) * sc;
           ctx.save(); ctx.translate(ax, ay); ctx.rotate(ang); ctx.fillStyle = '#f0c46a';
           ctx.beginPath(); ctx.moveTo(14, 0); ctx.lineTo(-8, -10); ctx.lineTo(-3, 0); ctx.lineTo(-8, 10); ctx.closePath(); ctx.fill(); ctx.restore();
         }
       }
+    }
+    if (state.compass) {           // crosshair on the centre of the view
+      ctx.strokeStyle = '#f0c46a'; ctx.lineWidth = 1.5; ctx.beginPath();
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { ctx.moveTo(cx + dx * 9, cy + dy * 9); ctx.lineTo(cx + dx * 26, cy + dy * 26); }
+      ctx.stroke(); ctx.beginPath(); ctx.arc(cx, cy, 2, 0, 6.2832); ctx.fillStyle = '#f0c46a'; ctx.fill();
+      updateAim();
     }
     ctx.textAlign = 'left';
     const word = state.mode === 'year' ? `${hm(state.t)} · ${skyWord()}` : skyWord();
@@ -388,7 +415,7 @@
     const dt = Math.min(100, now - (lastTick || now)); lastTick = now;
     if (anim) {
       const u = clamp((now - anim.t0) / anim.dur, 0, 1), e = ease(u), c = state.cam;
-      c.az = A.mod(anim.from.az + anim.daz * e, 360); c.alt = lerp(anim.from.alt, anim.to.alt, e); c.fov = lerp(anim.from.fov, anim.to.fov, e);
+      if (!state.compass) { c.az = A.mod(anim.from.az + anim.daz * e, 360); c.alt = lerp(anim.from.alt, anim.to.alt, e); c.fov = lerp(anim.from.fov, anim.to.fov, e); }
       if (anim.to.t != null) state.t = lerp(anim.from.t, anim.to.t, e);
       if (u >= 1) anim = null;
       syncClock(); request();
@@ -412,7 +439,7 @@
   }
   function flyTo(to, dur) {
     const c = state.cam;
-    if (reduceMotion || dur === 0) { c.az = to.az; c.alt = to.alt; c.fov = to.fov; if (to.t != null) state.t = to.t; anim = null; syncClock(); request(); return; }
+    if (reduceMotion || dur === 0) { if (!state.compass) { c.az = to.az; c.alt = to.alt; c.fov = to.fov; } if (to.t != null) state.t = to.t; anim = null; syncClock(); request(); return; }
     anim = { t0: performance.now(), dur, from: { az: c.az, alt: c.alt, fov: c.fov, t: state.t }, to, daz: A.mod(to.az - c.az + 180, 360) - 180 };
     request();
   }
@@ -467,7 +494,7 @@
       const dusk = n.dusk || n.sunset + 60 * MIN, dawn = n.dawn || n.sunrise - 60 * MIN, dk = n.dark || dusk, lt = n.light || dawn;
       s.style.setProperty('--track', `linear-gradient(90deg,#7fb0e6 0%,#f2a35e ${pct(n.sunset)},#3a4f93 ${pct(dusk)},#0b1026 ${pct(dk)},#0b1026 ${pct(lt)},#3a4f93 ${pct(dawn)},#f2a35e ${pct(n.sunrise)},#7fb0e6 100%)`);
       const p0 = parts(sliderMin()); let t = sliderMin() + (60 - p0.minute) % 60 * MIN - p0.second * 1000;
-      for (; t <= sliderMax(); t += HOUR) { const h = parts(t).hour % 24; if (h % 3 === 0) tick((t - sliderMin()) / span, String(h).padStart(2, '0')); }
+      for (; t <= sliderMax(); t += HOUR) { const h = parts(t).hour % 24; if (h % 3 === 0) tick((t - sliderMin()) / span, state.h12 ? (h % 12 || 12) + (h < 12 ? 'a' : 'p') : String(h).padStart(2, '0')); }
       s.setAttribute('aria-label', 'Time of night'); $('playBtn').setAttribute('aria-label', 'Play through the night');
     }
     $('modeNight').setAttribute('aria-pressed', !year); $('modeYear').setAttribute('aria-pressed', year);
@@ -537,7 +564,8 @@
   }
   function setMode(mode) { state.mode = mode; state.playing = false; glide = null; chaseT = null; renderSlider(); syncClock(); requestAnimationFrame(() => { measureInsets(); request(); }); }
   function setLoc(loc, keep) {
-    state.loc = loc; setTz(); store.set('sky.loc', loc);
+    if (typeof loc.h12 === 'boolean') state.h12 = loc.h12;
+    state.loc = loc; setTz(); document.body.classList.toggle('h12', state.h12); if (!EMBED) store.set('sky.loc', loc);
     $('locName').textContent = loc.name;
     if (state.tour) endTour();
     state.night = null; state.anchor = null; state.playing = false; nightCache.clear();
@@ -593,7 +621,8 @@
     $('sheetTitle').textContent = s.title;
     $('sheetWhere').textContent = s.where ? (s.kind === 'intro' ? 'You are ' + s.where : 'Look ' + s.where) : '';
     $('sheetWhere').hidden = !s.where;
-    $('sheetFacts').hidden = true; $('sheetText').textContent = s.text;
+    $('sheetFacts').hidden = true; $('sheetKind').hidden = true; $('sheetText').hidden = false; $('sheetText').textContent = s.text;
+    $('aimBtn2').hidden = $('aimBtn').hidden;
     $('progress').hidden = false; $('sheetActions').hidden = false; $('speakBtn').hidden = !('speechSynthesis' in window);
     $('progress').innerHTML = stops.map((x, j) => (j && x.label !== stops[j - 1].label ? '<i class="gap"></i>' : '') + `<i class="${j <= i ? 'done' : ''}"></i>`).join('');
     $('backBtn').disabled = i === 0;
@@ -621,48 +650,54 @@
     if (state.speak && state.tour) { const s = plan().stops[state.stop]; say(`${s.title}. ${$('sheetWhere').textContent}. ${s.text}`); } else hush();
   });
 
-  /* ---------- tapping an object ---------- */
-  const PLANET_NOTE = {
-    mercury: 'The smallest planet and the closest to the Sun. It is only ever seen low in twilight.',
-    venus: 'The brightest planet, wrapped in clouds that reflect most of the sunlight that hits them.',
-    mars: 'The red planet. Its colour comes from rusty, iron-rich dust.',
-    jupiter: 'The largest planet, eleven times the width of Earth. Binoculars show up to four of its moons.',
-    saturn: 'The ringed planet. A small telescope is enough to see the rings.',
-    uranus: 'An ice giant, just too faint for most eyes. Binoculars show it as a faint star.',
-    neptune: 'The most distant planet. It needs binoculars or a telescope.'
-  };
+  /* ---------- tapping an object: its entry from the library in guide.js ---------- */
+  const G = window.SKY_GUIDE || { kinds: {}, dso: {}, con: {}, star: {}, body: {} };
+  const brightWords = m => m < -3 ? 'brilliant, far brighter than any star' : m < 0 ? 'among the brightest lights in the sky' : m < 1.6 ? 'one of the brightest stars' :
+    m < 3 ? 'easy to see, even from a town' : m < 4.6 ? 'visible on a clear night away from bright lights' : m < 6.1 ? 'faint: needs a dark sky' : 'too faint for the eye alone: needs binoculars';
+  const colourWords = bv => bv < 0 ? 'blue-white, much hotter than the Sun' : bv < 0.3 ? 'white, hotter than the Sun' : bv < 0.55 ? 'yellow-white, a little hotter than the Sun' :
+    bv < 0.8 ? 'yellow, about as hot as the Sun' : bv < 1.2 ? 'orange, cooler than the Sun' : 'orange-red, much cooler than the Sun';
   function select(p) {
-    const { lat, lon } = state.loc; let title, kind, target, ref, h, note = '', facts = [];
+    const { lat, lon } = state.loc; let title, kind, kindKey, target = null, ref = null, h, note = '', facts = [], conId = null;
     if (p.kind === 'star') {
-      const nm = C.names[p.i], by = C.bayer[p.i], v = [C.X[p.i], C.Y[p.i], C.Z[p.i]];
-      title = nm || by; kind = 'Star' + (nm && by ? ' · ' + by : ''); target = v; ref = { vec: v }; h = toH(v);
-      facts.push(['Brightness', 'magnitude ' + C.MAG[p.i].toFixed(1)]);
-      const con = by && C.conById[by.split(' ').pop()]; if (con) facts.push(['Constellation', con.name]);
-      if (nm && T.poolByStar[nm]) note = T.poolByStar[nm].text({ lat });
+      const nm = C.names[p.i], by = C.bayer[p.i], v = [C.X[p.i], C.Y[p.i], C.Z[p.i]], con = by && C.conById[by.split(' ').pop()];
+      title = nm || by; kind = 'Star' + (con ? ' in ' + con.name : ''); kindKey = 'star'; target = v; ref = { vec: v }; h = toH(v);
+      facts.push(['Brightness', `${brightWords(C.MAG[p.i])} (magnitude ${C.MAG[p.i].toFixed(1)})`], ['Colour', colourWords(C.BV[p.i])]);
+      if (nm && by) facts.push(['Catalogue name', by]);
+      note = (nm && G.star[nm]) || ((nm ? `${nm} is a star` : 'This star has no name of its own. It is') + (con ? ` in the constellation ${con.name}` : '') + (nm ? '.' : `, known only by its catalogue label, ${by}.`) +
+        (by ? (/^\d/.test(by) ? ' Numbered labels come from an old catalogue that counted the stars of each constellation from west to east.' : ' Greek letters label the stars of each constellation roughly in order of brightness, starting with α, alpha.') : ''));
     } else if (p.kind === 'dso') {
-      title = p.o.name; kind = { galaxy: 'Galaxy', cluster: 'Star cluster', globular: 'Globular star cluster', nebula: 'Nebula' }[p.o.type] + (p.o.id ? ' · ' + p.o.id : '');
-      target = p.o.vec; ref = { vec: p.o.vec }; h = toH(p.o.vec);
-      facts.push(['Brightness', 'magnitude ' + p.o.mag.toFixed(1)]);
-      const pe = T.POOL.find(x => x.at && x.at.dso && C.dsoByName[x.at.dso] === p.o); if (pe) note = pe.text({ lat });
+      const o = p.o, label = { galaxy: 'Galaxy', cluster: 'Star cluster', globular: 'Globular cluster', nebula: 'Nebula' }[o.type];
+      title = o.name; kind = label + (o.id && o.id !== o.name ? ' · ' + o.id : ''); kindKey = o.type; target = o.vec; ref = { vec: o.vec }; h = toH(o.vec);
+      facts.push(['To the eye', o.mag < 2.5 ? 'easy to see on a dark night' : o.mag < 4.6 ? 'a faint misty patch on a dark night' : 'at the limit of the eye: binoculars help']);
+      facts.push(['Size on the sky', o.size >= 0.75 ? `about ${Math.round(o.size / 0.5)} Moon-widths across` : 'about as wide as the Moon, or less']);
+      note = G.dso[o.name] || '';
+    } else if (p.kind === 'con') {
+      const c = p.c; title = c.name; kind = 'Constellation' + (c.en && c.en !== c.name ? ' · the ' + c.en : ''); kindKey = 'constellation'; h = toH(c.at); conId = c.id; note = G.con[c.id] || '';
     } else if (p.kind === 'planet') {
       const b = cur.b.planets.find(q => q.key === p.key);
-      title = b.name; kind = 'Planet'; target = p.key; ref = { body: p.key }; h = b.h; note = PLANET_NOTE[p.key];
-      facts.push(['Brightness', 'magnitude ' + b.mag.toFixed(1)], ['Distance', Math.round(b.dist * 149.5979).toLocaleString('en-GB') + ' million km']);
+      title = b.name; kind = 'Planet'; kindKey = 'planet'; target = p.key; ref = { body: p.key }; h = b.h; note = G.body[p.key] || '';
+      facts.push(['Brightness', `${brightWords(b.mag)} (magnitude ${b.mag.toFixed(1)})`], ['Distance now', Math.round(b.dist * 149.5979).toLocaleString('en-GB') + ' million km']);
       const con = C.nearestCon(b.j2000); if (con) facts.push(['Near the stars of', con]);
     } else if (p.kind === 'moon') {
-      const b = cur.b.moon; title = 'The Moon'; kind = T.moonPhase(b).replace(/^./, c => c.toUpperCase()).replace('-', ' ') + (/(new|full|quarter)/.test(T.moonPhase(b)) ? ' Moon' : '');
-      target = 'moon'; ref = { body: 'moon' }; h = b.h;
-      facts.push(['Lit', Math.round(b.lit * 100) + '%'], ['Distance', Math.round(b.dist).toLocaleString('en-GB') + ' km']);
-    } else { title = 'The Sun'; kind = 'Our star'; target = 'sun'; ref = { body: 'sun' }; h = cur.b.sun.h; }
+      const b = cur.b.moon, ph = T.moonPhase(b); title = 'The Moon'; kind = ph.replace(/^./, c => c.toUpperCase()).replace('-', ' ') + (/(new|full|quarter)/.test(ph) ? ' Moon' : '');
+      kindKey = 'moon'; target = 'moon'; ref = { body: 'moon' }; h = b.h; note = G.body.moon || '';
+      facts.push(['Lit', Math.round(b.lit * 100) + '%'], ['Distance now', Math.round(b.dist).toLocaleString('en-GB') + ' km']);
+    } else { title = 'The Sun'; kind = 'Our star'; kindKey = 'sun'; target = 'sun'; ref = { body: 'sun' }; h = cur.b.sun.h; note = G.body.sun || ''; }
     const alt = A.altOf(h), az = A.azOf(h), level = target === 'sun' || target === 'moon' ? -0.83 : -0.57;
-    if (alt > 0) { const t = A.crossing(target, lat, lon, state.t, state.t + 24 * HOUR, level, -1); facts.push(['Sets', t ? hm(t) : 'never from here']); }
-    else { const t = A.crossing(target, lat, lon, state.t, state.t + 24 * HOUR, level, 1); facts.push(['Rises', t ? hm(t) : 'never from here']); }
-    state.sel = { ref };
+    if (target) {
+      if (alt > 0) { const t = A.crossing(target, lat, lon, state.t, state.t + 24 * HOUR, level, -1); facts.push(['Sets', t ? hm(t) : 'never from here']); }
+      else { const t = A.crossing(target, lat, lon, state.t, state.t + 24 * HOUR, level, 1); facts.push(['Rises', t ? hm(t) : 'never from here']); }
+    }
+    state.sel = { ref, con: conId };
     $('sheetStep').textContent = kind; $('sheetStep').style.textTransform = 'none'; $('sheetWhen').textContent = ''; $('sheetTitle').textContent = title;
     $('sheetWhere').hidden = false; $('sheetWhere').textContent = alt > 0 ? `At ${hm(state.t)} it is ${T.where(alt, az)}` : `Below the horizon at ${hm(state.t)}`;
-    const dl = $('sheetFacts'); dl.hidden = false; dl.textContent = '';
+    const dl = $('sheetFacts'); dl.hidden = !facts.length; dl.textContent = '';
     for (const [k, v] of facts) { const dt = document.createElement('dt'), dd = document.createElement('dd'); dt.textContent = k; dd.textContent = v; dl.append(dt, dd); }
-    $('sheetText').textContent = note; $('progress').hidden = true; $('sheetActions').hidden = true; $('speakBtn').hidden = true;
+    $('sheetText').textContent = note; $('sheetText').hidden = !note;
+    const kn = $('sheetKind'), ke = G.kinds[kindKey]; kn.textContent = ''; kn.hidden = !ke;
+    if (ke) { const st = document.createElement('strong'); st.textContent = ke[0] + ' '; kn.append(st, ke[1] + (kindKey === 'star' && G.kinds.magnitude ? ' ' + G.kinds.magnitude : '')); }
+    $('progress').hidden = true; $('sheetActions').hidden = true; $('speakBtn').hidden = true; $('aimBtn2').hidden = true;
+    $('sheetBody').scrollTop = 0;
     showSheet(true);
   }
 
@@ -671,8 +706,9 @@
   const degPerPx = () => 2 / S * DEG;
   function pan(dx, dy) {
     const c = state.cam, k = degPerPx();
+    if (state.compass) { aimOff.az -= dx * k / Math.max(0.35, Math.cos(c.alt * RAD)); aimOff.alt = clamp(aimOff.alt + dy * k, -20, 20); request(); return; }
     c.az = A.mod(c.az - dx * k / Math.max(0.35, Math.cos(c.alt * RAD)), 360); c.alt = clamp(c.alt + dy * k, 3, 89.5);
-    anim = null; stopCompass(); request();
+    anim = null; request();
   }
   function zoom(f) { state.cam.fov = clamp(state.cam.fov * f, 4, 150); anim = null; request(); }
   canvas.addEventListener('pointerdown', e => {
@@ -691,9 +727,14 @@
     if (!ptrs.has(e.pointerId)) return;
     ptrs.delete(e.pointerId); if (!ptrs.size) canvas.classList.remove('dragging');
     if (e.type === 'pointerup' && moved <= 6 && performance.now() - downAt < 500 && !state.tour) {
-      const r = canvas.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+      const r = canvas.getBoundingClientRect(), ro = state.compass ? state.cam.roll : 0, ux = e.clientX - r.left - cx, uy = e.clientY - r.top - cy;
+      const x = cx + ux * Math.cos(ro) + uy * Math.sin(ro), y = cy - ux * Math.sin(ro) + uy * Math.cos(ro);   // undo the turn of the picture
       let best = null, bd = 1e9;
-      for (const p of picks) { const d = Math.hypot(p.x - x, p.y - y) - p.r * 0.5; if (d < bd && d < 24) { bd = d; best = p; } }
+      for (const p of picks) {           // a dot is hit near its centre; a cluster's circle anywhere inside it or on its rim
+        const dist = Math.hypot(p.x - x, p.y - y), d = p.kind === 'dso' ? (dist <= p.r ? 10 : dist - p.r) : dist - p.r * 0.5;
+        if (d < bd && d < 24) { bd = d; best = p; }
+      }
+      for (const b of hits) if (x >= b[0] && x <= b[0] + b[2] && y >= b[1] && y <= b[1] + b[3]) { best = b[4]; break; }   // a tapped name wins
       if (best) select(best); else if (state.sel) { state.sel = null; showSheet(false); }
       request();
     }
@@ -701,7 +742,7 @@
   canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', up);
   canvas.addEventListener('wheel', e => { e.preventDefault(); zoom(Math.exp(e.deltaY * 0.0012)); }, { passive: false });
   document.addEventListener('keydown', e => {
-    if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || !$('locModal').hidden || !$('layersModal').hidden) { if (e.key === 'Escape') closeModals(); return; }
+    if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || !$('locModal').hidden || !$('layersModal').hidden || !$('helpModal').hidden) { if (e.key === 'Escape') closeModals(); return; }
     const step = state.cam.fov / 12 / degPerPx();
     if (state.tour && e.key === 'ArrowRight') $('nextBtn').click();
     else if (state.tour && e.key === 'ArrowLeft') goStop(state.stop - 1);
@@ -713,37 +754,74 @@
     e.preventDefault();
   });
 
-  /* ---------- pointing the phone at the sky ---------- */
-  let sv = null, compassOn = false, orientSeen = 0;
+  /* ---------- pointing the phone at the sky ----------
+     The phone reports how it is turned as three angles. From them come three directions in the world: where
+     the back of the phone points (the centre of the view), and which way the screen's "up" and "right" lie.
+     The view looks along the first; the roll is how far the screen's up leans from straight up, and the whole
+     picture is turned by that much so the horizon on screen stays level with the real one. */
+  let sv = null, compassOn = false, orientSeen = 0, aimed = null, wake = null, hintTimer = 0;
   const coarse = window.matchMedia && matchMedia('(pointer: coarse)').matches;
+  const aimOff = { az: 0, alt: 0 };                         // set by dragging, to line the picture up with the real sky
+  const blend = (o, n) => o ? [o[0] * 0.82 + n[0] * 0.18, o[1] * 0.82 + n[1] * 0.18, o[2] * 0.82 + n[2] * 0.18] : n;
   function onOrient(e) {
     let alpha = e.alpha; const beta = e.beta, gamma = e.gamma;
     if (e.webkitCompassHeading != null) alpha = 360 - e.webkitCompassHeading;        // iPhone
     else if (!e.absolute && e.type !== 'deviceorientationabsolute') return;
     if (alpha == null || beta == null || gamma == null) return;
-    if (++orientSeen > 2 && coarse) $('compassBtn').hidden = false;
+    if (++orientSeen > 2 && coarse) showAimButtons();
     if (!state.compass) return;
     const sa = Math.sin(alpha * RAD), ca = Math.cos(alpha * RAD), sb = Math.sin(beta * RAD), cb = Math.cos(beta * RAD), sg = Math.sin(gamma * RAD), cg = Math.cos(gamma * RAD);
-    const v = [-(cg * sa * sb + ca * sg), -(sa * sg - ca * cg * sb), -(cb * cg)];     // where the back of the phone points: (east, north, up)
-    sv = sv ? [sv[0] * 0.85 + v[0] * 0.15, sv[1] * 0.85 + v[1] * 0.15, sv[2] * 0.85 + v[2] * 0.15] : v;
-    const l = Math.hypot(sv[0], sv[1], sv[2]) || 1;
-    state.cam.az = A.mod(Math.atan2(sv[0], sv[1]) * DEG, 360); state.cam.alt = clamp(Math.asin(clamp(sv[2] / l, -1, 1)) * DEG, 3, 89.5);
-    anim = null; request();
+    // the phone's own right, top and face directions, each as (east, north, up)
+    const X = [ca * cg - sa * sb * sg, cg * sa + ca * sb * sg, -cb * sg], Y = [-cb * sa, ca * cb, sb], Z = [cg * sa * sb + ca * sg, sa * sg - ca * cg * sb, cb * cg];
+    const turn = ((screen.orientation && screen.orientation.angle) || +window.orientation || 0) * RAD, st = Math.sin(turn), ct = Math.cos(turn);   // screen turned to landscape
+    sv = { f: blend(sv && sv.f, [-Z[0], -Z[1], -Z[2]]), u: blend(sv && sv.u, [X[0] * st + Y[0] * ct, X[1] * st + Y[1] * ct, X[2] * st + Y[2] * ct]) };
+    const fl = Math.hypot(sv.f[0], sv.f[1], sv.f[2]) || 1, f = [sv.f[1] / fl, sv.f[0] / fl, sv.f[2] / fl], u = [sv.u[1], sv.u[0], sv.u[2]];   // now (north, east, up)
+    const az = Math.atan2(f[1], f[0]), alt = Math.asin(clamp(f[2], -1, 1));
+    const r0 = [-Math.sin(az), Math.cos(az), 0], u0 = [-Math.sin(alt) * Math.cos(az), -Math.sin(alt) * Math.sin(az), Math.cos(alt)];
+    state.cam.roll = Math.atan2(-(u[0] * r0[0] + u[1] * r0[1]), u[0] * u0[0] + u[1] * u0[1] + u[2] * u0[2]);
+    state.cam.az = A.mod(az * DEG + aimOff.az, 360); state.cam.alt = clamp(alt * DEG + aimOff.alt, 3, 89.5);
+    request();
   }
   function listenOrient() { if (compassOn) return; compassOn = true; window.addEventListener('deviceorientationabsolute', onOrient); window.addEventListener('deviceorientation', onOrient); }
-  function stopCompass() { if (state.compass) { state.compass = false; $('compassBtn').setAttribute('aria-pressed', 'false'); } }
-  const DOE = window.DeviceOrientationEvent;
-  if (DOE && typeof DOE.requestPermission === 'function') $('compassBtn').hidden = false; else if (DOE) listenOrient();
-  $('compassBtn').addEventListener('click', async () => {
-    if (state.compass) { stopCompass(); return; }
-    try { if (DOE && typeof DOE.requestPermission === 'function' && (await DOE.requestPermission()) !== 'granted') return; } catch (e) { return; }
-    listenOrient(); sv = null; state.compass = true; $('compassBtn').setAttribute('aria-pressed', 'true');
-    if (state.cam.fov > 80) state.cam.fov = 80;
+  function showAimButtons() { $('aimBtn').hidden = false; $('aimBtn2').hidden = false; }
+  function setAimButtons() { for (const id of ['aimBtn', 'aimBtn2']) $(id).setAttribute('aria-pressed', state.compass); $('aimLabel').textContent = state.compass ? 'Stop pointing' : 'Point at sky'; }
+  function stopCompass() {
+    if (!state.compass) return;
+    state.compass = false; state.cam.roll = 0; aimOff.az = aimOff.alt = 0; aimed = null; sv = null;
+    $('aim').hidden = true; $('aimHint').hidden = true; setAimButtons();
+    try { if (wake) wake.release(); } catch (e) { /* already released */ } wake = null;
     request();
-  });
+  }
+  async function startCompass() {
+    try { if (DOE && typeof DOE.requestPermission === 'function' && (await DOE.requestPermission()) !== 'granted') return; } catch (e) { return; }
+    listenOrient(); sv = null; anim = null; state.compass = true; setAimButtons();
+    if (state.cam.fov > 75 || state.cam.fov < 40) state.cam.fov = 70;
+    $('aimHint').hidden = false; clearTimeout(hintTimer); hintTimer = setTimeout(() => { $('aimHint').hidden = true; }, 9000);
+    try { if (navigator.wakeLock) wake = await navigator.wakeLock.request('screen'); } catch (e) { /* the screen may dim; nothing else changes */ }
+    request();
+  }
+  const DOE = window.DeviceOrientationEvent;
+  if (DOE && typeof DOE.requestPermission === 'function') showAimButtons(); else if (DOE) listenOrient();
+  for (const id of ['aimBtn', 'aimBtn2']) $(id).addEventListener('click', () => { if (state.compass) stopCompass(); else startCompass(); });
+  $('aim').addEventListener('click', () => { if (aimed && !state.tour) select(aimed); });
+  // what the crosshair is on: the nearest thing to the centre, with planets, the Moon and bright stars winning ties
+  function updateAim() {
+    const reach = Math.max(46, 5 * RAD * S / 2); let best = null, score = 1e9;
+    for (const p of picks) {
+      const d = Math.hypot(p.x - cx, p.y - cy); if (d > reach) continue;
+      const sc = d - (p.kind === 'planet' || p.kind === 'moon' || p.kind === 'sun' ? 30 : p.kind === 'star' ? Math.max(0, 3.5 - C.MAG[p.i]) * 7 : 6);
+      if (sc < score) { score = sc; best = p; }
+    }
+    aimed = best;
+    const name = !best ? '' : best.kind === 'star' ? (C.names[best.i] || C.bayer[best.i]) : best.kind === 'dso' ? best.o.name : best.kind === 'planet' ? A.PLANETS.find(q => q.key === best.key).name : best.kind === 'moon' ? 'The Moon' : 'The Sun';
+    const where = `${Math.round(state.cam.alt)}° up · ${T.dirOf(state.cam.az)}`, el = $('aim');
+    if ($('aimName').textContent !== name) $('aimName').textContent = name;
+    if ($('aimWhere').textContent !== where) $('aimWhere').textContent = where;
+    el.style.top = Math.round(cy + 40) + 'px'; el.style.left = Math.round(cx) + 'px'; el.hidden = false;
+  }
 
   /* ---------- dialogs ---------- */
-  function closeModals() { $('locModal').hidden = true; $('layersModal').hidden = true; }
+  function closeModals() { $('locModal').hidden = true; $('layersModal').hidden = true; $('helpModal').hidden = true; }
   document.querySelectorAll('.modal').forEach(m => m.addEventListener('click', e => { if (e.target === m || e.target.closest('[data-close]')) closeModals(); }));
   // search over the built-in list of places; spellings are loosened so "Beit", "Bet", "Kiryat", "Qiryat" all match
   const loosen = t => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/beit/g, 'bet').replace(/q/g, 'k').replace(/tz/g, 'ts').replace(/[^a-z ]/g, '').replace(/(.)\1/g, '$1').replace(/\s+/g, ' ').trim();
@@ -792,8 +870,9 @@
       box.append(hd, grid);
     }
   }
-  $('locBtn').addEventListener('click', () => { renderPlaces(); $('placeSearch').value = ''; searchPlaces(); $('geoNote').hidden = true; $('locModal').hidden = false; });
+  $('locBtn').addEventListener('click', () => { renderPlaces(); $('placeSearch').parentElement.hidden = !window.SKY_PLACES; $('placeSearch').value = ''; searchPlaces(); $('geoNote').hidden = true; $('locModal').hidden = false; });
   $('layersBtn').addEventListener('click', () => { $('layersModal').hidden = false; });
+  $('helpBtn').addEventListener('click', () => { $('helpModal').hidden = false; });
   $('coordForm').addEventListener('submit', e => {
     e.preventDefault();
     const lat = parseFloat($('latIn').value), lon = parseFloat($('lonIn').value);
@@ -817,7 +896,11 @@
   /* ---------- start ---------- */
   function start(saved) {
     saved = saved || {};
-    const loc = saved.loc || store.get('sky.loc');
+    const loc = (EMBED && placeFromHash()) || saved.loc || (!EMBED && store.get('sky.loc'));
+    if (EMBED) document.body.classList.add('embed');
+    try { state.h12 = !!new Intl.DateTimeFormat(undefined, { hour: 'numeric' }).resolvedOptions().hour12; } catch (e) { /* 24-hour */ }
+    if (loc && typeof loc.h12 === 'boolean') state.h12 = loc.h12;
+    document.body.classList.toggle('h12', state.h12);
     if (loc && typeof loc.lat === 'number') state.loc = loc;
     else { // first visit: start at the largest listed place in this device's time zone
       let dtz = ''; try { dtz = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch (e) { /* keep the default */ }
@@ -839,10 +922,20 @@
     syncClock(); request();
     if (document.fonts && document.fonts.ready) document.fonts.ready.then(request);
   }
+  if (EMBED) {
+    window.addEventListener('message', e => {
+      if (e.source !== window.parent || !e.data || e.data.zl !== 'place') return;
+      const p = cleanPlace(e.data.place), c = state.loc; if (!p) return;
+      // a phone that follows its own position reports small moves all the time: those do not restart the sky
+      if (Math.abs(c.lat - p.lat) < 0.02 && Math.abs(c.lon - p.lon) < 0.02 && p.tz === c.tz && (p.h12 === undefined || p.h12 === state.h12)) { c.name = p.name; $('locName').textContent = p.name; return; }
+      setLoc(p);
+    });
+    try { window.parent.postMessage({ zl: 'sky-ready' }, '*'); } catch (e) { /* not framed after all */ }
+  }
   window.addEventListener('resize', resize);
   if (window.ResizeObserver) new ResizeObserver(() => { measureInsets(); request(); }).observe(sheet);
   const hot = window.claude && window.claude.hot;
   if (hot && hot.snapshot) hot.snapshot(() => ({ loc: state.loc, day: state.day, t: state.t, live: state.live, mode: state.mode, cam: state.cam, layers: state.layers, stop: state.tour ? state.stop : -1 }));
   if (hot && hot.ready) hot.ready(start); else start((hot && hot.data) || {});
-  try { if ('serviceWorker' in navigator && location.protocol === 'https:' && window.top === window.self) navigator.serviceWorker.register('sw.js').catch(() => {}); } catch (e) { /* framed or unsupported */ }
+  try { if ('serviceWorker' in navigator && location.protocol === 'https:' && window.top === window.self && document.querySelector('link[rel="manifest"]')) navigator.serviceWorker.register('sw.js').catch(() => {}); } catch (e) { /* framed or unsupported */ }
 })();

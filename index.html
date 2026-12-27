@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Tonight's sky</title>
-<meta name="claude:search" content="An interactive planetarium that shows the night sky for a chosen place and date, with stars, constellations, planets, the Moon and the Milky Way. Drag to look around, pinch to zoom, tap an object to learn about it, follow a guided tour of what is visible on any night from dusk to dawn, or slide through a whole year to watch the sky change. Dark star-atlas look with gold pointers. Also called a sky map, star chart or stargazing guide.">
+<meta name="claude:search" content="An interactive planetarium that shows the night sky for a chosen place and date, with stars, constellations, planets, the Moon and the Milky Way. Drag to look around, pinch to zoom, tap an object to learn about it, follow a guided tour of what is visible on any night from dusk to dawn, slide through a whole year to watch the sky change, or on a phone point it at the sky to see what you are facing. Dark star-atlas look with gold pointers. Also called a sky map, star chart or stargazing guide.">
 <meta name="theme-color" content="#04060c">
 <meta name="mobile-web-app-capable" content="yes">
 <link rel="manifest" href="manifest.webmanifest">
@@ -38,6 +38,7 @@ button{cursor:pointer}
 #sky{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
 #sky.dragging{cursor:grabbing}
 #red{position:fixed;inset:0;background:#ff1a00;mix-blend-mode:multiply;pointer-events:none;z-index:50}
+.embed #locBtn{display:none}
 </style>
 <canvas id="sky" tabindex="0" aria-label="Map of the sky. Drag to look around, pinch or scroll to zoom, tap a star or planet for details."></canvas>
 <div id="red" hidden></div>
@@ -80,8 +81,8 @@ button{cursor:pointer}
     <button class="icon-btn" id="layersBtn" aria-label="Display options" aria-haspopup="dialog">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 3 8l9 5 9-5-9-5z"/><path d="m3 13 9 5 9-5"/></svg>
     </button>
-    <button class="icon-btn" id="compassBtn" aria-label="Point your phone at the sky" aria-pressed="false" hidden>
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m15.500 8.500-2 5-5 2 2-5 5-2z"/></svg>
+    <button class="icon-btn" id="helpBtn" aria-label="What is on the map" aria-haspopup="dialog">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M9 9.200a3 3 0 1 1 4.600 2.500c-1 .700-1.600 1.300-1.600 2.500"/><path d="M12 18h.01"/></svg>
     </button>
   </div>
 </header>
@@ -95,6 +96,16 @@ button{cursor:pointer}
 .btn.gold{background:var(--gold);border-color:var(--gold);color:var(--gold-ink)}
 .btn.gold small{display:block;font-weight:400;font-size:14px;opacity:.8}
 .btn:disabled{opacity:.4;cursor:default}
+.actions{display:flex;gap:10px}
+.actions #tourBtn{flex:1;min-width:0}
+.aimbtn{flex:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;padding:6px 12px;font-size:13px;line-height:1.15;background:#0c1220e6}
+.aimbtn svg{width:22px;height:22px}
+.aimbtn[aria-pressed="true"],.sheet-head .icon-btn[aria-pressed="true"]{background:var(--gold);color:var(--gold-ink);border-color:var(--gold)}
+.aim{position:fixed;z-index:4;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;min-width:132px;max-width:80%;padding:6px 14px 7px;border-radius:14px;border:1px solid var(--gold);background:#0c1220e0;text-align:center}
+.aim b{font:400 21px/1.2 var(--display)}
+.aim b:empty{display:none}
+.aim span{font-size:14px;color:var(--muted)}
+.aimhint{position:fixed;z-index:4;left:50%;top:104px;transform:translateX(-50%);width:min(92%,420px);margin:0;padding:10px 14px;border-radius:14px;background:#0c1220f0;border:1px solid var(--line);font-size:15px;text-align:center}
 .timebar{display:grid;grid-template-columns:auto auto 1fr;align-items:center;gap:8px 10px;padding:8px 10px;border:1px solid var(--line);border-radius:16px;background:#0c1220e6}
 .toprow{grid-column:1/-1;display:flex;gap:8px;align-items:center}
 .modes{flex:1;display:flex;padding:3px;gap:3px;border:1px solid var(--line);border-radius:20px;background:var(--ink);min-width:0}
@@ -106,6 +117,7 @@ button{cursor:pointer}
 .clock{display:flex;flex-direction:column;min-width:74px}
 .clock output{font:400 26px/1 var(--display);font-variant-numeric:tabular-nums;letter-spacing:.02em}
 .clock span{font-size:13px;color:var(--muted);white-space:nowrap}
+.h12 .clock output{font-size:21px;white-space:nowrap}
 #time{-webkit-appearance:none;appearance:none;width:100%;height:40px;margin:0;background:none;min-width:0}
 #time::-webkit-slider-runnable-track{height:12px;border-radius:6px;background:var(--track,#1b2440);border:1px solid var(--line)}
 #time::-moz-range-track{height:12px;border-radius:6px;background:var(--track,#1b2440);border:1px solid var(--line)}
@@ -114,7 +126,13 @@ button{cursor:pointer}
 .timebar .chip[aria-pressed="true"]{background:var(--gold);color:var(--gold-ink);border-color:var(--gold)}
 </style>
 <section class="dock" id="dock" aria-label="Tour and time controls">
-  <button class="btn gold" id="tourBtn"><span id="tourLabel">Start tonight's tour</span><small id="tourMeta"></small></button>
+  <div class="actions">
+    <button class="btn gold" id="tourBtn"><span id="tourLabel">Start tonight's tour</span><small id="tourMeta"></small></button>
+    <button class="btn aimbtn" id="aimBtn" aria-pressed="false" hidden>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="6.500"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5"/></svg>
+      <span id="aimLabel">Point at sky</span>
+    </button>
+  </div>
   <div class="timebar">
     <div class="toprow">
       <div class="modes" role="group" aria-label="What the slider moves through">
@@ -146,6 +164,8 @@ button{cursor:pointer}
 .facts{display:grid;grid-template-columns:auto 1fr;gap:2px 16px;margin:2px 0;font-size:15px}
 .facts dt{color:var(--muted)}
 .facts dd{margin:0;font-variant-numeric:tabular-nums}
+.kindnote{margin:4px 0 0;padding:10px 12px;border-radius:12px;background:var(--panel-2);font-size:15px;color:var(--muted);max-width:62ch}
+.kindnote strong{color:var(--text)}
 .progress{display:flex;gap:3px}
 .progress i{flex:1;height:4px;border-radius:2px;background:var(--line)}
 .progress i.done{background:var(--gold)}
@@ -156,9 +176,14 @@ button{cursor:pointer}
   .bar h1{font-size:32px}
 }
 </style>
+<button class="aim" id="aim" hidden aria-live="polite" aria-label="What the crosshair is on"><b id="aimName"></b><span id="aimWhere"></span></button>
+<p class="aimhint" id="aimHint" hidden>Hold the phone up toward the sky. If the picture sits a little to one side of the real sky, drag it sideways to line it up.</p>
 <section class="sheet" id="sheet" hidden aria-live="polite">
   <div class="sheet-head">
     <span class="step" id="sheetStep"></span><span id="sheetWhen"></span><span class="grow"></span>
+    <button class="icon-btn" id="aimBtn2" aria-label="Point your phone at the sky" aria-pressed="false" hidden>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="6.500"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5"/></svg>
+    </button>
     <button class="icon-btn" id="speakBtn" aria-label="Read the tour aloud" aria-pressed="false" hidden>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M4 9.500v5h3.500l4.500 4v-13l-4.500 4H4z"/><path d="M16 9a4.500 4.500 0 0 1 0 6M18.500 6.500a8 8 0 0 1 0 11"/></svg>
     </button>
@@ -171,6 +196,7 @@ button{cursor:pointer}
     <p class="where" id="sheetWhere"></p>
     <dl class="facts" id="sheetFacts" hidden></dl>
     <p class="say" id="sheetText"></p>
+    <p class="kindnote" id="sheetKind" hidden></p>
   </div>
   <div class="progress" id="progress" aria-hidden="true"></div>
   <div class="sheet-actions" id="sheetActions">
@@ -204,6 +230,11 @@ button{cursor:pointer}
 .toggle input:checked{background:var(--gold)}
 .toggle input:checked::after{transform:translateX(22px);background:var(--gold-ink)}
 .toggle small{display:block;color:var(--muted);font-size:14px}
+.keyrow{display:grid;grid-template-columns:36px 1fr;gap:12px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}
+.keyrow:last-child{border-bottom:0}
+.keyrow svg{color:#b9c6ec}
+.keyrow p{margin:0;font-size:15px;color:var(--muted)}
+.keyrow strong{display:block;color:var(--text);font-size:16px}
 @media (min-width:760px){.modal{place-items:center}.modal .card{border-radius:20px}}
 </style>
 <div class="modal" id="locModal" hidden role="dialog" aria-modal="true" aria-labelledby="locTitle">
@@ -241,10 +272,32 @@ button{cursor:pointer}
   </div>
 </div>
 
+<div class="modal" id="helpModal" hidden role="dialog" aria-modal="true" aria-labelledby="helpTitle">
+  <div class="card">
+    <div class="row"><h2 id="helpTitle">What is on the map</h2>
+      <button class="icon-btn" data-close aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.200" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+    <p class="note" style="font-size:16px;color:var(--text)">Tap any star, planet, circle or name to read what it is. Drag to look around and pinch to zoom in; more names appear as you zoom.</p>
+    <div>
+      <div class="keyrow"><svg viewBox="0 0 36 24" width="36" height="24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="2.4" fill="currentColor" stroke="none"/><circle cx="29" cy="12" r="4" fill="currentColor" stroke="none"/></svg><p><strong>Stars</strong> A bigger dot is a brighter star. The tint is the star's real colour: blue-white stars are the hottest, orange ones the coolest.</p></div>
+      <div class="keyrow"><svg viewBox="0 0 36 24" width="36" height="24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M4 18 14 8l8 6 10-9" stroke-opacity=".7"/></svg><p><strong>Lines</strong> Join the stars of a constellation into its traditional figure. They are not really in the sky.</p></div>
+      <div class="keyrow"><svg viewBox="0 0 36 24" width="36" height="24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><text x="18" y="16" text-anchor="middle" font-size="9" letter-spacing="2" fill="currentColor" stroke="none">ORION</text></svg><p><strong>Names in capitals</strong> Constellations. Tap one to read what it pictures.</p></div>
+      <div class="keyrow"><svg viewBox="0 0 36 24" width="36" height="24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="18" cy="12" r="8" stroke-dasharray="3 3"/></svg><p><strong>Dashed circle</strong> A star cluster: a family of stars born together. The circle shows how much sky it covers.</p></div>
+      <div class="keyrow"><svg viewBox="0 0 36 24" width="36" height="24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="18" cy="12" r="7"/><path d="M11 12h14M18 5v14"/></svg><p><strong>Circle with a cross</strong> A globular cluster: a tight ball of hundreds of thousands of old stars.</p></div>
+      <div class="keyrow"><svg viewBox="0 0 36 24" width="36" height="24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="11" y="5" width="14" height="14"/></svg><p><strong>Square</strong> A nebula: a glowing cloud of gas where stars are born.</p></div>
+      <div class="keyrow"><svg viewBox="0 0 36 24" width="36" height="24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><ellipse cx="18" cy="12" rx="10" ry="5" transform="rotate(-25 18 12)"/></svg><p><strong>Oval</strong> A galaxy: a distant island of billions of stars.</p></div>
+      <div class="keyrow"><svg viewBox="0 0 36 24" width="36" height="24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 16c8-10 24-10 32 0" stroke-width="7" stroke-opacity=".25"/></svg><p><strong>Pale band</strong> The Milky Way: the combined glow of the stars of our own galaxy, seen edge-on.</p></div>
+      <div class="keyrow"><svg viewBox="0 0 36 24" width="36" height="24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="18" cy="12" r="5" fill="currentColor" stroke="none"/></svg><p><strong>Named bright dots</strong> The planets, labelled in white. They move from night to night.</p></div>
+      <div class="keyrow"><svg viewBox="0 0 36 24" width="36" height="24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 15q16-8 32 0v9H2z" fill="currentColor" fill-opacity=".35" stroke="none"/><text x="18" y="22" text-anchor="middle" font-size="8" fill="currentColor" stroke="none">S</text></svg><p><strong>Dark ground and gold letters</strong> The horizon, with the compass directions: N, E, S, W.</p></div>
+      <div class="keyrow"><svg viewBox="0 0 36 24" width="36" height="24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="18" cy="12" r="7" stroke-dasharray="8 3"/><path d="M18 1v4M18 19v4M7 12H3M33 12h-4"/></svg><p><strong>Gold ring</strong> During the tour, marks what the current stop is about. A gold arrow at the edge points to it when it is off screen.</p></div>
+    </div>
+  </div>
+</div>
+
 <script src="sky-data.js"></script>
 <script src="astro.js"></script>
 <script src="catalog.js"></script>
 <script src="tour.js"></script>
+<script src="guide.js"></script>
 <script src="places.js"></script>
 <script src="app.js"></script>
 </body>

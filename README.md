@@ -8,6 +8,7 @@ Open it in Chrome on a phone and choose **Install app** (or **Add to Home screen
 - `tour.js` – the sights and their stories; picks what is visible on a given night
 - `astro.js` – positions of the Sun, Moon and planets (Meeus; JPL approximate elements)
 - `catalog.js`, `sky-data.js` – stars, constellations and Milky Way
+- `guide.js` – the short entries shown when something is tapped
 - `places.js` – cities and towns for the location search
 
 Star and constellation data: [d3-celestial](https://github.com/ofrohn/d3-celestial) by Olaf Frohn (BSD-3-Clause), from the Hipparcos catalogue.

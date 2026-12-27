@@ -26,19 +26,21 @@
 
   const state = {
     loc: { name: 'Jerusalem', lat: 31.778, lon: 35.235, tz: 'Asia/Jerusalem' },
-    day: null, night: null, plan: null, t: 0, live: false, playing: false,
+    day: null, night: null, plan: null, t: 0, live: false, playing: false, mode: 'night', anchor: null, yearPos: 0,
     cam: { az: 180, alt: 38, fov: 110 },
     layers: { lines: true, names: true, mw: true, red: false },
     tour: false, stop: -1, sel: null, compass: false, speak: false
   };
 
   /* ---------- time in the chosen place ---------- */
-  let fHM, fParts, fDay;
+  let fHM, fParts, fDay, fDayY, fShort;
   function setTz() {
     const mk = tz => {
       fHM = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: tz });
       fParts = new Intl.DateTimeFormat('en-US', { hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric', timeZone: tz });
       fDay = new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: tz });
+      fDayY = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: tz });
+      fShort = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: tz });
     };
     try { mk(state.loc.tz || undefined); } catch (e) { mk(undefined); }
   }
@@ -149,7 +151,7 @@
     setView();
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
     picks = []; labels = []; boxes = [];
-    const stop = state.tour ? state.plan.stops[state.stop] : null;
+    const stop = state.tour ? plan().stops[state.stop] : null;
     const forced = new Set(stop ? stop.labels : []), hiCons = new Set(stop ? stop.cons : []);
 
     const sunAlt = b.sun.alt, moonUp = b.moon.alt > 0 ? clamp(b.moon.alt / 15, 0, 1) * b.moon.lit : 0;
@@ -366,6 +368,8 @@
       }
     }
     ctx.textAlign = 'left';
+    const word = state.mode === 'year' ? `${hm(state.t)} · ${skyWord()}` : skyWord();
+    if ($('phase').textContent !== word) $('phase').textContent = word;
   }
   const setSpacing = v => { if ('letterSpacing' in ctx) ctx.letterSpacing = v; };
   function refH(ref) { // current (north, east, up) direction of a tour target or a tapped object
@@ -387,6 +391,11 @@
       if (anim.to.t != null) state.t = lerp(anim.from.t, anim.to.t, e);
       if (u >= 1) anim = null;
       syncClock(); request();
+    } else if (state.playing && state.mode === 'year') {       // about twelve nights a second
+      state.yearPos += dt * 0.012;
+      const idx = Math.floor(state.yearPos);
+      if (idx >= YEAR) { state.playing = false; setDay(shiftDay(state.anchor, YEAR), 'offset'); }
+      else { if (idx !== dayDiff(state.day, state.anchor)) setDay(shiftDay(state.anchor, idx), 'offset'); request(); }
     } else if (state.playing) {
       const max = sliderMax();
       state.t += dt * 720;
@@ -407,8 +416,21 @@
     request();
   }
 
-  /* ---------- time controls ---------- */
+  /* ---------- time controls: through one night, or night by night through a year ---------- */
   const sliderMin = () => state.night.sunset - 40 * MIN, sliderMax = () => state.night.sunrise + 40 * MIN;
+  const nightStart = n => (n.dusk || n.sunset + 50 * MIN) + 20 * MIN;            // same moment the tour opens at
+  const dayDiff = (a, b) => Math.round((Date.UTC(a.y, a.m - 1, a.d) - Date.UTC(b.y, b.m - 1, b.d)) / 86400000);
+  const YEAR = 364;
+  function plan() {
+    if (!state.plan) state.plan = T.build({ night: state.night, lat: state.loc.lat, lon: state.loc.lon, fmt: hm });
+    return state.plan;
+  }
+  let planTimer = 0;
+  function schedulePlan() { // the tour is rebuilt a moment after the date settles, so sliding through the year stays smooth
+    clearTimeout(planTimer);
+    planTimer = setTimeout(() => { const st = plan().stops; $('tourMeta').textContent = `${st.length - 2} sights, from ${hm(st[0].t)} to ${hm(st[st.length - 1].t)}`; }, 240);
+  }
+  function dateText(day) { return (day.y === tonightDay().y ? fDay : fDayY).format(localNoon(day)); }
   function skyWord() {
     if (!cur) return '';
     const s = cur.b.sun.alt;
@@ -417,55 +439,95 @@
     return cur.b.moon.alt > 2 && cur.b.moon.lit > 0.25 ? 'Moonlit night' : 'Dark sky';
   }
   function syncClock() {
-    $('clock').textContent = hm(state.t);
-    const s = $('time'); s.value = Math.round((clamp(state.t, sliderMin(), sliderMax()) - sliderMin()) / MIN);
-    $('nowBtn').setAttribute('aria-pressed', state.live);
+    const s = $('time'), year = state.mode === 'year';
+    $('clock').textContent = year ? fShort.format(localNoon(state.day)) : hm(state.t);
+    s.value = year ? dayDiff(state.day, state.anchor) : Math.round((clamp(state.t, sliderMin(), sliderMax()) - sliderMin()) / MIN);
+    $('nowBtn').setAttribute('aria-pressed', !year && state.live);
     $('playBtn').setAttribute('aria-pressed', state.playing);
     $('playIcon').setAttribute('d', state.playing ? 'M7 5h4v14H7zM13 5h4v14h-4z' : 'M8 5v14l11-7z');
-    const f = A.frame(state.t, state.loc.lat, state.loc.lon); cur = cur || { f, b: A.bodies(f) };
-    requestAnimationFrame(() => { $('phase').textContent = skyWord(); });
   }
-  function setDay(day, keepTime) {
-    const { lat, lon } = state.loc;
-    state.day = day; state.night = A.night(localNoon(day), lat, lon);
-    state.plan = T.build({ night: state.night, lat, lon, fmt: hm });
-    const n = state.night, s = $('time'), span = sliderMax() - sliderMin();
-    s.max = Math.round(span / MIN);
-    const pct = t => (clamp((t - sliderMin()) / span, 0, 1) * 100).toFixed(1) + '%';
-    const dusk = n.dusk || n.sunset + 60 * MIN, dawn = n.dawn || n.sunrise - 60 * MIN, dk = n.dark || dusk, lt = n.light || dawn;
-    s.style.setProperty('--track', `linear-gradient(90deg,#7fb0e6 0%,#f2a35e ${pct(n.sunset)},#3a4f93 ${pct(dusk)},#0b1026 ${pct(dk)},#0b1026 ${pct(lt)},#3a4f93 ${pct(dawn)},#f2a35e ${pct(n.sunrise)},#7fb0e6 100%)`);
-    const tonight = sameDay(day, tonightDay());
-    $('dateLabel').textContent = fDay.format(localNoon(day));
-    $('heading').textContent = tonight ? "Tonight's sky" : 'Sky on ' + fDay.format(localNoon(day));
-    document.title = "Tonight's sky";
-    $('tourLabel').textContent = tonight ? "Start tonight's tour" : "Start this night's tour";
-    const st = state.plan.stops; $('tourMeta').textContent = `${st.length - 2} sights, from ${hm(st[0].t)} to ${hm(st[st.length - 1].t)}`;
-    if (!keepTime) {
-      const now = nowMs();
-      if (tonight && now >= n.sunset + 25 * MIN && now <= n.sunrise - 25 * MIN) { state.t = now; state.live = true; }
-      else { state.t = state.plan.start; state.live = false; }
+  function renderSlider() {
+    const s = $('time'), ticks = $('ticks'), year = state.mode === 'year'; ticks.textContent = '';
+    const tick = (frac, text) => { const el = document.createElement('span'); el.style.left = (frac * 100).toFixed(2) + '%'; el.textContent = text; ticks.append(el); };
+    if (year) {
+      s.max = YEAR; const stops = []; let band = 0, from = 0;
+      for (let i = 0; i <= YEAR; i++) {
+        const d = shiftDay(state.anchor, i);
+        if (d.d === 1 || i === YEAR) {
+          const col = band++ % 2 ? '#1c2850' : '#0e1530'; stops.push(`${col} ${(from / YEAR * 100).toFixed(2)}%`, `${col} ${(i / YEAR * 100).toFixed(2)}%`); from = i;
+          if (d.d === 1 && i < YEAR - 6) tick(i / YEAR, 'JFMAMJJASOND'[d.m - 1]);
+        }
+      }
+      s.style.setProperty('--track', `linear-gradient(90deg,${stops.join(',')})`);
+      s.setAttribute('aria-label', 'Night of the year'); $('playBtn').setAttribute('aria-label', 'Play through the year');
+    } else {
+      const n = state.night, span = sliderMax() - sliderMin(); s.max = Math.round(span / MIN);
+      const pct = t => (clamp((t - sliderMin()) / span, 0, 1) * 100).toFixed(1) + '%';
+      const dusk = n.dusk || n.sunset + 60 * MIN, dawn = n.dawn || n.sunrise - 60 * MIN, dk = n.dark || dusk, lt = n.light || dawn;
+      s.style.setProperty('--track', `linear-gradient(90deg,#7fb0e6 0%,#f2a35e ${pct(n.sunset)},#3a4f93 ${pct(dusk)},#0b1026 ${pct(dk)},#0b1026 ${pct(lt)},#3a4f93 ${pct(dawn)},#f2a35e ${pct(n.sunrise)},#7fb0e6 100%)`);
+      const p0 = parts(sliderMin()); let t = sliderMin() + (60 - p0.minute) % 60 * MIN - p0.second * 1000;
+      for (; t <= sliderMax(); t += HOUR) { const h = parts(t).hour % 24; if (h % 3 === 0) tick((t - sliderMin()) / span, String(h).padStart(2, '0')); }
+      s.setAttribute('aria-label', 'Time of night'); $('playBtn').setAttribute('aria-label', 'Play through the night');
     }
-    state.playing = false; syncClock(); request();
+    $('modeNight').setAttribute('aria-pressed', !year); $('modeYear').setAttribute('aria-pressed', year);
+    $('nowBtn').textContent = year ? 'Tonight' : 'Now';
   }
+  /* keep: falsy = open on this evening (or right now, if it is tonight and already dark);
+     'offset' = the same length of time after sunset as before; true = leave the clock alone. */
+  function setDay(day, keep) {
+    const { lat, lon } = state.loc, off = state.night ? state.t - state.night.sunset : 0;
+    state.day = day; state.night = A.night(localNoon(day), lat, lon); state.plan = null;
+    const n = state.night, tonight = tonightDay(), isTonight = sameDay(day, tonight), fromTonight = dayDiff(day, tonight);
+    if (keep === 'offset') { state.t = clamp(n.sunset + off, sliderMin(), sliderMax()); state.live = false; }
+    else if (!keep) {
+      const now = nowMs();
+      if (isTonight && now >= n.sunset + 25 * MIN && now <= n.sunrise - 25 * MIN) { state.t = now; state.live = true; }
+      else { state.t = nightStart(n); state.live = false; }
+    }
+    if (fromTonight >= 0 && fromTonight <= YEAR) state.anchor = tonight;                       // the year slider runs from tonight...
+    else if (!state.anchor || dayDiff(day, state.anchor) < 0 || dayDiff(day, state.anchor) > YEAR) state.anchor = day; // ...or from a far-off date you picked
+    renderSlider();
+    $('dateLabel').textContent = dateText(day);
+    $('datePick').value = `${day.y}-${String(day.m).padStart(2, '0')}-${String(day.d).padStart(2, '0')}`;
+    $('heading').textContent = isTonight ? "Tonight's sky" : 'Sky on ' + dateText(day);
+    $('tourLabel').textContent = isTonight ? "Start tonight's tour" : "Start this night's tour";
+    schedulePlan(); syncClock(); request();
+  }
+  function setMode(mode) { state.mode = mode; state.playing = false; renderSlider(); syncClock(); requestAnimationFrame(() => { measureInsets(); request(); }); }
   function setLoc(loc, keep) {
     state.loc = loc; setTz(); store.set('sky.loc', loc);
     $('locName').textContent = loc.name;
     if (state.tour) endTour();
+    state.night = null; state.anchor = null; state.playing = false;
     setDay(keep && state.day ? state.day : tonightDay(), keep);
     if (!keep) { setView(); flyTo({ az: loc.lat >= 0 ? 180 : 0, alt: homeAlt($('dock').offsetHeight), fov: state.cam.fov }, 0); }
   }
-  $('time').addEventListener('input', e => { state.t = sliderMin() + e.target.value * MIN; state.live = false; state.playing = false; anim = null; syncClock(); request(); });
+  $('time').addEventListener('input', e => {
+    state.playing = false; anim = null;
+    if (state.mode === 'year') setDay(shiftDay(state.anchor, +e.target.value), 'offset');
+    else { state.t = sliderMin() + e.target.value * MIN; state.live = false; syncClock(); request(); }
+  });
   $('playBtn').addEventListener('click', () => {
     state.playing = !state.playing; state.live = false;
-    if (state.playing && state.t >= sliderMax() - MIN) state.t = sliderMin();
+    if (state.playing && state.mode === 'year') { state.yearPos = dayDiff(state.day, state.anchor); if (state.yearPos >= YEAR) state.yearPos = 0; }
+    else if (state.playing && state.t >= sliderMax() - MIN) state.t = sliderMin();
     syncClock(); request();
   });
   $('nowBtn').addEventListener('click', () => {
+    state.playing = false;
+    if (state.mode === 'year') { state.night = null; setDay(tonightDay()); return; }
     if (!sameDay(state.day, tonightDay())) setDay(tonightDay(), true);
-    state.t = nowMs(); state.live = true; state.playing = false; syncClock(); request();
+    state.t = nowMs(); state.live = true; syncClock(); request();
   });
-  $('prevDay').addEventListener('click', () => { if (state.tour) endTour(); setDay(shiftDay(state.day, -1)); });
-  $('nextDay').addEventListener('click', () => { if (state.tour) endTour(); setDay(shiftDay(state.day, 1)); });
+  $('modeNight').addEventListener('click', () => setMode('night'));
+  $('modeYear').addEventListener('click', () => setMode('year'));
+  const stepDay = n => { if (state.tour) endTour(); state.playing = false; setDay(shiftDay(state.day, n), 'offset'); };
+  $('prevDay').addEventListener('click', () => stepDay(-1));
+  $('nextDay').addEventListener('click', () => stepDay(1));
+  $('datePick').addEventListener('change', e => {
+    const m = /^(\d{4})-(\d\d)-(\d\d)$/.exec(e.target.value); if (!m) return;
+    if (state.tour) endTour(); state.playing = false; setDay({ y: +m[1], m: +m[2], d: +m[3] }, 'offset');
+  });
   setInterval(() => { if (state.live && !anim && !state.playing) { state.t = nowMs(); syncClock(); request(); } }, 20000);
 
   /* ---------- tour ---------- */
@@ -474,7 +536,7 @@
   function startTour(at) { state.tour = true; state.sel = null; state.live = false; state.playing = false; goStop(at || 0); }
   function endTour() { state.tour = false; state.stop = -1; hush(); showSheet(false); syncClock(); request(); }
   function goStop(i) {
-    const stops = state.plan.stops; i = clamp(i, 0, stops.length - 1);
+    const stops = plan().stops; i = clamp(i, 0, stops.length - 1);
     state.stop = i; const s = stops[i];
     $('sheetStep').style.textTransform = ''; $('sheetStep').textContent = s.kind === 'intro' ? 'Welcome' : s.kind === 'outro' ? 'The end' : `Stop ${i} of ${stops.length - 2}`;
     $('sheetWhen').textContent = `${hm(s.t)} · ${s.label}`;
@@ -495,7 +557,7 @@
     if (state.speak) say(`${s.title}. ${$('sheetWhere').textContent}. ${s.text}`);
   }
   $('tourBtn').addEventListener('click', () => startTour(0));
-  $('nextBtn').addEventListener('click', () => { if (state.stop >= state.plan.stops.length - 1) endTour(); else goStop(state.stop + 1); });
+  $('nextBtn').addEventListener('click', () => { if (state.stop >= plan().stops.length - 1) endTour(); else goStop(state.stop + 1); });
   $('backBtn').addEventListener('click', () => goStop(state.stop - 1));
   $('sheetClose').addEventListener('click', () => { if (state.tour) endTour(); else { state.sel = null; showSheet(false); request(); } });
 
@@ -506,7 +568,7 @@
   }
   $('speakBtn').addEventListener('click', () => {
     state.speak = !state.speak; $('speakBtn').setAttribute('aria-pressed', state.speak);
-    if (state.speak && state.tour) { const s = state.plan.stops[state.stop]; say(`${s.title}. ${$('sheetWhere').textContent}. ${s.text}`); } else hush();
+    if (state.speak && state.tour) { const s = plan().stops[state.stop]; say(`${s.title}. ${$('sheetWhere').textContent}. ${s.text}`); } else hush();
   });
 
   /* ---------- tapping an object ---------- */
@@ -633,6 +695,40 @@
   /* ---------- dialogs ---------- */
   function closeModals() { $('locModal').hidden = true; $('layersModal').hidden = true; }
   document.querySelectorAll('.modal').forEach(m => m.addEventListener('click', e => { if (e.target === m || e.target.closest('[data-close]')) closeModals(); }));
+  // search over the built-in list of places; spellings are loosened so "Beit", "Bet", "Kiryat", "Qiryat" all match
+  const loosen = t => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/beit/g, 'bet').replace(/q/g, 'k').replace(/tz/g, 'ts').replace(/[^a-z ]/g, '').replace(/(.)\1/g, '$1').replace(/\s+/g, ' ').trim();
+  let PL = null;
+  function places() {
+    if (PL) return PL; PL = [];
+    const P = window.SKY_PLACES; if (!P) return PL;
+    let dn = null; try { dn = new Intl.DisplayNames(['en'], { type: 'region' }); } catch (e) { /* codes will do */ }
+    const cn = {};
+    for (const line of P.list.split('\n')) {
+      const [nm, cc, prov, lat, lon, tz] = line.split('|'), names = nm.split('=');
+      if (cc && !(cc in cn)) { try { cn[cc] = dn ? dn.of(cc) : cc; } catch (e) { cn[cc] = cc; } }
+      PL.push({ name: names[0], keys: names.map(loosen), region: [prov, cn[cc]].filter(Boolean).join(', '), lat: +lat, lon: +lon, tz: P.tz[+tz] });
+    }
+    return PL;
+  }
+  function searchPlaces() {
+    const q = loosen($('placeSearch').value), box = $('placeResults'), qs = q.replace(/ /g, '');
+    box.textContent = ''; $('placeNone').hidden = true; $('placeList').hidden = q.length >= 2;
+    if (q.length < 2) { box.hidden = true; return; }
+    const found = [];
+    places().forEach((p, i) => {
+      let rank = 9;
+      for (const k of p.keys) rank = Math.min(rank, k.startsWith(q) || k.replace(/ /g, '').startsWith(qs) ? 0 : k.includes(' ' + q) ? 1 : q.length >= 3 && k.includes(q) ? 2 : 9);
+      if (rank < 9) found.push([rank, p.tz === state.loc.tz ? 0 : 1, i, p]);
+    });
+    found.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]);
+    for (const [, , , p] of found.slice(0, 12)) {
+      const bt = document.createElement('button'), sm = document.createElement('small'); bt.type = 'button'; bt.textContent = p.name; sm.textContent = p.region; bt.append(sm);
+      bt.addEventListener('click', () => { setLoc({ name: p.name, lat: p.lat, lon: p.lon, tz: p.tz }); closeModals(); });
+      box.append(bt);
+    }
+    box.hidden = !found.length; $('placeNone').hidden = !!found.length;
+  }
+  $('placeSearch').addEventListener('input', searchPlaces);
   function renderPlaces() {
     const box = $('placeList'); box.textContent = '';
     for (const [group, list, gtz] of PLACES) {
@@ -646,7 +742,7 @@
       box.append(hd, grid);
     }
   }
-  $('locBtn').addEventListener('click', () => { renderPlaces(); $('geoNote').hidden = true; $('locModal').hidden = false; });
+  $('locBtn').addEventListener('click', () => { renderPlaces(); $('placeSearch').value = ''; searchPlaces(); $('geoNote').hidden = true; $('locModal').hidden = false; });
   $('layersBtn').addEventListener('click', () => { $('layersModal').hidden = false; });
   $('coordForm').addEventListener('submit', e => {
     e.preventDefault();
@@ -671,11 +767,19 @@
   /* ---------- start ---------- */
   function start(saved) {
     saved = saved || {};
-    const loc = saved.loc || store.get('sky.loc'); if (loc && typeof loc.lat === 'number') state.loc = loc;
+    const loc = saved.loc || store.get('sky.loc');
+    if (loc && typeof loc.lat === 'number') state.loc = loc;
+    else { // first visit: start at the largest listed place in this device's time zone
+      let dtz = ''; try { dtz = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch (e) { /* keep the default */ }
+      const p = dtz && dtz !== state.loc.tz && places().find(x => x.tz === dtz);
+      if (p) state.loc = { name: p.name, lat: p.lat, lon: p.lon, tz: p.tz };
+    }
     Object.assign(state.layers, store.get('sky.layers') || {}, saved.layers || {});
     setTz(); $('locName').textContent = state.loc.name;
     resize(); applyLayers();
+    if (saved.mode === 'year') state.mode = 'year';
     if (saved.day) { state.t = saved.t; state.live = !!saved.live; setDay(saved.day, true); } else setDay(tonightDay());
+    if (Q.get('mode') === 'year') setMode('year');
     state.cam.az = state.loc.lat >= 0 ? 180 : 0; setView(); state.cam.alt = homeAlt($('dock').offsetHeight);
     if (saved.cam) Object.assign(state.cam, saved.cam);
     if (Q.get('fov')) state.cam.fov = +Q.get('fov');
@@ -688,7 +792,7 @@
   window.addEventListener('resize', resize);
   if (window.ResizeObserver) new ResizeObserver(() => { measureInsets(); request(); }).observe(sheet);
   const hot = window.claude && window.claude.hot;
-  if (hot && hot.snapshot) hot.snapshot(() => ({ loc: state.loc, day: state.day, t: state.t, live: state.live, cam: state.cam, layers: state.layers, stop: state.tour ? state.stop : -1 }));
+  if (hot && hot.snapshot) hot.snapshot(() => ({ loc: state.loc, day: state.day, t: state.t, live: state.live, mode: state.mode, cam: state.cam, layers: state.layers, stop: state.tour ? state.stop : -1 }));
   if (hot && hot.ready) hot.ready(start); else start((hot && hot.data) || {});
   try { if ('serviceWorker' in navigator && location.protocol === 'https:' && window.top === window.self) navigator.serviceWorker.register('sw.js').catch(() => {}); } catch (e) { /* framed or unsupported */ }
 })();

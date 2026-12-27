@@ -1,6 +1,6 @@
 /* Offline support: serve the saved copy at once, and refresh it in the background
    so the next opening picks up any update. */
-const CACHE = 'tonights-sky-v3';
+const CACHE = 'tonights-sky-v4';
 const SHELL = ['./', 'index.html', 'sky-data.js', 'astro.js', 'catalog.js', 'tour.js', 'guide.js', 'places.js', 'app.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));

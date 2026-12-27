@@ -26,7 +26,7 @@
 
   const state = {
     loc: { name: 'Jerusalem', lat: 31.778, lon: 35.235, tz: 'Asia/Jerusalem' },
-    day: null, night: null, plan: null, t: 0, live: false, playing: false, mode: 'night', anchor: null, yearPos: 0,
+    day: null, night: null, plan: null, t: 0, live: false, playing: false, mode: 'night', anchor: null,
     cam: { az: 180, alt: 38, fov: 110 },
     layers: { lines: true, names: true, mw: true, red: false },
     tour: false, stop: -1, sel: null, compass: false, speak: false
@@ -60,7 +60,7 @@
   const canvas = $('sky'), ctx = canvas.getContext('2d');
   let W = 0, H = 0, DPR = 1, S = 1, cx = 0, cy = 0, sz = 1, insetB = 0, insetL = 0, insetBT = 0, insetLT = 0;
   const V = new Float64Array(9);
-  let px = 0, py = 0, pk = 0, cur = null, scheduled = false, anim = null, lastTick = 0;
+  let px = 0, py = 0, pk = 0, cur = null, scheduled = false, anim = null, lastTick = 0, glide = null, chaseT = null;
   let picks = [], labels = [], boxes = [];
 
   function resize() {
@@ -143,7 +143,8 @@
   /* ---------- drawing ---------- */
   function draw() {
     const { lat, lon } = state.loc;
-    const f = A.frame(state.t, lat, lon), b = A.bodies(f);
+    const gf = glide ? glideFrame() : null;
+    const f = gf ? A.frame(gf.t, lat, lon, gf.lst) : A.frame(state.t, lat, lon), b = A.bodies(f);
     cur = { f, b };
     insetB = lerp(insetB, insetBT, 0.22); insetL = lerp(insetL, insetLT, 0.22);
     if (Math.abs(insetB - insetBT) < 0.5) insetB = insetBT; else request();
@@ -391,11 +392,11 @@
       if (anim.to.t != null) state.t = lerp(anim.from.t, anim.to.t, e);
       if (u >= 1) anim = null;
       syncClock(); request();
-    } else if (state.playing && state.mode === 'year') {       // about twelve nights a second
-      state.yearPos += dt * 0.012;
-      const idx = Math.floor(state.yearPos);
-      if (idx >= YEAR) { state.playing = false; setDay(shiftDay(state.anchor, YEAR), 'offset'); }
-      else { if (idx !== dayDiff(state.day, state.anchor)) setDay(shiftDay(state.anchor, idx), 'offset'); request(); }
+    } else if (glide) {
+      stepGlide(dt);
+    } else if (chaseT != null) {                               // the sky eases after the time slider instead of snapping
+      state.t += (chaseT - state.t) * (1 - Math.exp(-dt / 150));
+      if (Math.abs(chaseT - state.t) < 20000) { state.t = chaseT; chaseT = null; } else request();
     } else if (state.playing) {
       const max = sliderMax();
       state.t += dt * 720;
@@ -403,7 +404,7 @@
       syncClock(); request();
     }
     draw();
-    if (!anim && !state.playing) lastTick = 0;
+    if (!anim && !state.playing && !glide && chaseT == null) lastTick = 0;
   }
   function homeAlt(bottom) { // camera altitude that rests the horizon just above the bottom panel
     const c = (H - bottom) / 2 + (W < 760 ? 18 : 0);
@@ -440,8 +441,8 @@
   }
   function syncClock() {
     const s = $('time'), year = state.mode === 'year';
-    $('clock').textContent = year ? fShort.format(localNoon(state.day)) : hm(state.t);
-    s.value = year ? dayDiff(state.day, state.anchor) : Math.round((clamp(state.t, sliderMin(), sliderMax()) - sliderMin()) / MIN);
+    $('clock').textContent = year ? fShort.format(localNoon(state.day)) : hm(chaseT != null ? chaseT : state.t);
+    if (!(glide && glide.drag) && chaseT == null) s.value = year ? dayDiff(state.day, state.anchor) : Math.round((clamp(state.t, sliderMin(), sliderMax()) - sliderMin()) / MIN);
     $('nowBtn').setAttribute('aria-pressed', !year && state.live);
     $('playBtn').setAttribute('aria-pressed', state.playing);
     $('playIcon').setAttribute('d', state.playing ? 'M7 5h4v14H7zM13 5h4v14h-4z' : 'M8 5v14l11-7z');
@@ -475,7 +476,8 @@
   /* keep: falsy = open on this evening (or right now, if it is tonight and already dark);
      'offset' = the same length of time after sunset as before; true = leave the clock alone. */
   function setDay(day, keep) {
-    const { lat, lon } = state.loc, off = state.night ? state.t - state.night.sunset : 0;
+    const { lat, lon } = state.loc, off = state.night ? state.t - state.night.sunset : 0, anchor0 = state.anchor;
+    glide = null; chaseT = null;
     state.day = day; state.night = A.night(localNoon(day), lat, lon); state.plan = null;
     const n = state.night, tonight = tonightDay(), isTonight = sameDay(day, tonight), fromTonight = dayDiff(day, tonight);
     if (keep === 'offset') { state.t = clamp(n.sunset + off, sliderMin(), sliderMax()); state.live = false; }
@@ -486,31 +488,75 @@
     }
     if (fromTonight >= 0 && fromTonight <= YEAR) state.anchor = tonight;                       // the year slider runs from tonight...
     else if (!state.anchor || dayDiff(day, state.anchor) < 0 || dayDiff(day, state.anchor) > YEAR) state.anchor = day; // ...or from a far-off date you picked
-    renderSlider();
+    if (!sameDay(anchor0, state.anchor)) nightCache.clear();
+    renderSlider(); labelDay(); syncClock(); request();
+  }
+  function labelDay() {
+    const day = state.day, isTonight = sameDay(day, tonightDay());
     $('dateLabel').textContent = dateText(day);
     $('datePick').value = `${day.y}-${String(day.m).padStart(2, '0')}-${String(day.d).padStart(2, '0')}`;
     $('heading').textContent = isTonight ? "Tonight's sky" : 'Sky on ' + dateText(day);
     $('tourLabel').textContent = isTonight ? "Start tonight's tour" : "Start this night's tour";
-    schedulePlan(); syncClock(); request();
+    schedulePlan();
   }
-  function setMode(mode) { state.mode = mode; state.playing = false; renderSlider(); syncClock(); requestAnimationFrame(() => { measureInsets(); request(); }); }
+
+  /* Gliding from night to night. Each night is shown the same length of time after its sunset. Between two
+     nights the positions of the Moon and planets follow the real time in between, while the turn of the sky
+     is blended from one evening to the next, so the stars drift about a degree a day instead of wheeling
+     through a whole rotation. */
+  const nightCache = new Map();
+  function nightAt(i) {
+    let n = nightCache.get(i);
+    if (!n) { n = A.night(localNoon(shiftDay(state.anchor, i)), state.loc.lat, state.loc.lon); nightCache.set(i, n); }
+    return n;
+  }
+  const timeAt = (i, off) => { const n = nightAt(i); return clamp(n.sunset + off, n.sunset - 40 * MIN, n.sunrise + 40 * MIN); };
+  function glideFrame() {
+    const i = Math.floor(glide.pos), f = glide.pos - i;
+    if (f < 1e-6 || i >= YEAR) return null;
+    const ta = timeAt(i, glide.off), tb = timeAt(i + 1, glide.off), la = A.lstAt(ta, state.loc.lon), lb = A.lstAt(tb, state.loc.lon);
+    return { t: lerp(ta, tb, f), lst: A.mod(la + (A.mod(lb - la + 180, 360) - 180) * f, 360) };
+  }
+  function glideTo(target, drag) {
+    const idx = dayDiff(state.day, state.anchor); chaseT = null; anim = null;
+    if (!glide) glide = { pos: idx, target: idx, off: state.t - state.night.sunset };
+    glide.target = clamp(target, 0, YEAR); glide.drag = !!drag; request();
+  }
+  function stepGlide(dt) {
+    const g = glide, playing = state.playing && state.mode === 'year';
+    if (playing) { g.target = Math.min(YEAR, g.target + dt * 0.008); g.pos = g.target; if (g.target >= YEAR) state.playing = false; }   // eight nights a second
+    else { g.pos += (g.target - g.pos) * (reduceMotion ? 1 : 1 - Math.exp(-dt / 150)); if (Math.abs(g.target - g.pos) < 0.003) g.pos = g.target; }
+    const idx = clamp(Math.round(g.pos), 0, YEAR);
+    if (idx !== dayDiff(state.day, state.anchor)) {            // crossed into another night: move the labels along
+      state.day = shiftDay(state.anchor, idx); state.night = nightAt(idx); state.t = timeAt(idx, g.off); state.plan = null; state.live = false;
+      if (state.mode === 'night') renderSlider();
+      labelDay();
+    }
+    if (!state.playing && g.pos === g.target && g.pos === Math.round(g.pos)) glide = null; else request();
+    syncClock();
+  }
+  function setMode(mode) { state.mode = mode; state.playing = false; glide = null; chaseT = null; renderSlider(); syncClock(); requestAnimationFrame(() => { measureInsets(); request(); }); }
   function setLoc(loc, keep) {
     state.loc = loc; setTz(); store.set('sky.loc', loc);
     $('locName').textContent = loc.name;
     if (state.tour) endTour();
-    state.night = null; state.anchor = null; state.playing = false;
+    state.night = null; state.anchor = null; state.playing = false; nightCache.clear();
     setDay(keep && state.day ? state.day : tonightDay(), keep);
     if (!keep) { setView(); flyTo({ az: loc.lat >= 0 ? 180 : 0, alt: homeAlt($('dock').offsetHeight), fov: state.cam.fov }, 0); }
   }
   $('time').addEventListener('input', e => {
-    state.playing = false; anim = null;
-    if (state.mode === 'year') setDay(shiftDay(state.anchor, +e.target.value), 'offset');
-    else { state.t = sliderMin() + e.target.value * MIN; state.live = false; syncClock(); request(); }
+    state.playing = false; anim = null; state.live = false;
+    if (state.mode === 'year') glideTo(+e.target.value, true);
+    else { glide = null; chaseT = sliderMin() + e.target.value * MIN; if (reduceMotion) { state.t = chaseT; chaseT = null; } syncClock(); request(); }
   });
+  $('time').addEventListener('change', () => { if (glide) glide.drag = false; });
   $('playBtn').addEventListener('click', () => {
     state.playing = !state.playing; state.live = false;
-    if (state.playing && state.mode === 'year') { state.yearPos = dayDiff(state.day, state.anchor); if (state.yearPos >= YEAR) state.yearPos = 0; }
-    else if (state.playing && state.t >= sliderMax() - MIN) state.t = sliderMin();
+    chaseT = null;
+    if (state.mode === 'year') {
+      if (state.playing) { glideTo(dayDiff(state.day, state.anchor)); if (glide.target >= YEAR) setDay(state.anchor, 'offset'), state.playing = true, glideTo(0); glide.pos = glide.target; }
+      else if (glide) glide.target = Math.round(glide.pos);                  // settle on a whole night
+    } else if (state.playing) { glide = null; if (state.t >= sliderMax() - MIN) state.t = sliderMin(); }
     syncClock(); request();
   });
   $('nowBtn').addEventListener('click', () => {
@@ -521,7 +567,11 @@
   });
   $('modeNight').addEventListener('click', () => setMode('night'));
   $('modeYear').addEventListener('click', () => setMode('year'));
-  const stepDay = n => { if (state.tour) endTour(); state.playing = false; setDay(shiftDay(state.day, n), 'offset'); };
+  const stepDay = n => {
+    if (state.tour) endTour(); state.playing = false;
+    const to = (glide ? glide.target : dayDiff(state.day, state.anchor)) + n;
+    if (to >= 0 && to <= YEAR) glideTo(to); else setDay(shiftDay(state.day, n), 'offset');
+  };
   $('prevDay').addEventListener('click', () => stepDay(-1));
   $('nextDay').addEventListener('click', () => stepDay(1));
   $('datePick').addEventListener('change', e => {
@@ -533,8 +583,8 @@
   /* ---------- tour ---------- */
   const sheet = $('sheet'), dock = $('dock');
   function showSheet(on) { sheet.hidden = !on; dock.hidden = on; requestAnimationFrame(() => { measureInsets(); request(); }); }
-  function startTour(at) { state.tour = true; state.sel = null; state.live = false; state.playing = false; goStop(at || 0); }
-  function endTour() { state.tour = false; state.stop = -1; hush(); showSheet(false); syncClock(); request(); }
+  function startTour(at) { glide = null; chaseT = null; state.tour = true; state.sel = null; state.live = false; state.playing = false; goStop(at || 0); }
+  function endTour() { anim = null; state.tour = false; state.stop = -1; hush(); showSheet(false); syncClock(); request(); }
   function goStop(i) {
     const stops = plan().stops; i = clamp(i, 0, stops.length - 1);
     state.stop = i; const s = stops[i];

@@ -167,9 +167,12 @@
   /* Everything needed to draw the sky at one instant.
      frame.star : matrix taking J2000 unit vectors to (north, east, up)
      frame.date : matrix taking of-date equatorial vectors to (north, east, up) */
-  function frame(ms, lat, lon) {
+  const lstAt = (ms, lon) => mod(gmst(julian(ms)) + lon, 360);   // local sidereal time, degrees
+  /* `lst` may be given to turn the sky to an angle other than the true one for `ms`; the app uses
+     that to glide from one night to the next without spinning the sky through a whole day. */
+  function frame(ms, lat, lon, lst) {
     const jd = julian(ms), T = century(jd + DELTA_T);
-    const lst = mod(gmst(jd) + lon, 360);
+    if (lst == null) lst = lstAt(ms, lon);
     const date = horizonMatrix(lst, lat), P = precession(T);
     return { ms, lat, lon, jd, T, lst, date, P, star: mulM(date, P) };
   }
@@ -245,5 +248,5 @@
     return n;
   }
 
-  root.Astro = { RAD, DEG, mod, vec, mulV, mulM, frame, bodies, altitude, horizontal, crossing, night, sep, altOf, azOf, PLANETS, gmst, julian };
+  root.Astro = { RAD, DEG, mod, vec, mulV, mulM, frame, lstAt, bodies, altitude, horizontal, crossing, night, sep, altOf, azOf, PLANETS, gmst, julian };
 })(typeof window !== 'undefined' ? window : globalThis);
